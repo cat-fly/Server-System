@@ -1,0 +1,280 @@
+"""Web terminal sessions.
+
+On POSIX a real PTY is allocated so interactive programs (vim, top, ssh, ...)
+behave normally. On Windows - development machines only - the shell is wired to
+pipes, which is enough to run and debug commands but is not a true console.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+
+from .config import get_settings
+
+POSIX = os.name != "nt"
+
+if POSIX:
+    import fcntl
+    import pty
+    import signal
+    import struct
+    import termios
+
+_MAX_PENDING_CHUNKS = 4096
+_READ_SIZE = 16384
+
+
+class TerminalSession:
+    def __init__(self, session_id: str, command: list[str], cwd: str | None,
+                 cols: int, rows: int, loop: asyncio.AbstractEventLoop,
+                 host: bool = False) -> None:
+        self.id = session_id
+        self.command = command
+        self.cwd = cwd
+        self.mode = "host" if host else "container"
+        self.cols = cols
+        self.rows = rows
+        self.created_at = time.time()
+        self.exit_code: int | None = None
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=_MAX_PENDING_CHUNKS)
+        self._loop = loop
+        self._closed = False
+        self._reader: threading.Thread | None = None
+
+        env = os.environ.copy()
+        env.update({
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+            "LANG": env.get("LANG", "C.UTF-8"),
+        })
+
+        self.master_fd: int | None = None
+        if POSIX:
+            self.master_fd, slave_fd = pty.openpty()
+            self._set_winsize(self.master_fd, rows, cols)
+            self.proc = subprocess.Popen(
+                command,
+                stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                cwd=cwd, env=env, preexec_fn=os.setsid, close_fds=True,
+            )
+            os.close(slave_fd)
+        else:
+            self.proc = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, cwd=cwd, env=env, bufsize=0,
+            )
+
+        self._reader = threading.Thread(target=self._read_loop, name=f"term-{session_id}", daemon=True)
+        self._reader.start()
+
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _set_winsize(fd: int, rows: int, cols: int) -> None:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def _read_loop(self) -> None:
+        try:
+            if self.master_fd is not None:
+                while not self._closed:
+                    try:
+                        data = os.read(self.master_fd, _READ_SIZE)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    self._emit(data)
+            else:
+                stream = self.proc.stdout
+                while not self._closed and stream is not None:
+                    data = stream.read1(_READ_SIZE) if hasattr(stream, "read1") else stream.read(_READ_SIZE)
+                    if not data:
+                        break
+                    self._emit(data)
+        finally:
+            code = self.proc.wait()
+            self.exit_code = code
+            self._emit_json({"type": "exit", "code": code})
+            self._closed = True
+
+    def _emit(self, data: bytes) -> None:
+        self._push(data)
+
+    def _emit_json(self, payload: dict) -> None:
+        self._push(("json", payload))
+
+    def _push(self, item) -> None:
+        def _do() -> None:
+            try:
+                self.queue.put_nowait(item)
+            except asyncio.QueueFull:
+                try:
+                    self.queue.get_nowait()
+                    self.queue.put_nowait(item)
+                except (asyncio.QueueEmpty, asyncio.QueueFull):
+                    pass
+
+        try:
+            self._loop.call_soon_threadsafe(_do)
+        except RuntimeError:
+            pass
+
+    # ------------------------------------------------------------------ #
+    def write(self, data: bytes) -> None:
+        if self._closed:
+            return
+        if self.master_fd is not None:
+            os.write(self.master_fd, data)
+        elif self.proc.stdin is not None:
+            self.proc.stdin.write(data)
+            self.proc.stdin.flush()
+
+    def resize(self, cols: int, rows: int) -> None:
+        self.cols, self.rows = cols, rows
+        if self.master_fd is not None:
+            try:
+                self._set_winsize(self.master_fd, rows, cols)
+                if self.proc.poll() is None:
+                    os.kill(self.proc.pid, signal.SIGWINCH)
+            except OSError:
+                pass
+
+    @property
+    def alive(self) -> bool:
+        return not self._closed and self.proc.poll() is None
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.proc.poll() is None:
+            if POSIX:
+                try:
+                    os.killpg(os.getpgid(self.proc.pid), signal.SIGHUP)
+                except (OSError, ProcessLookupError):
+                    pass
+                try:
+                    self.proc.terminate()
+                    self.proc.wait(timeout=2)
+                except (subprocess.TimeoutExpired, OSError):
+                    try:
+                        self.proc.kill()
+                    except OSError:
+                        pass
+            else:
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
+        if self.master_fd is not None:
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = None
+        self._push(("json", {"type": "exit", "code": self.exit_code, "reason": "closed"}))
+
+    def info(self) -> dict:
+        return {
+            "id": self.id,
+            "command": " ".join(self.command),
+            "cwd": self.cwd or os.getcwd(),
+            "cols": self.cols,
+            "rows": self.rows,
+            "createdAt": self.created_at,
+            "mode": self.mode,
+            "alive": self.alive,
+            "exitCode": self.exit_code,
+        }
+
+
+class TerminalManager:
+    def __init__(self) -> None:
+        self._sessions: dict[str, TerminalSession] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _shell_command() -> list[str]:
+        settings = get_settings()
+        shell = settings.shell.strip()
+        try:
+            # posix=False keeps Windows backslash paths intact.
+            parts = shlex.split(shell, posix=POSIX)
+        except ValueError:
+            parts = [shell]
+        if not parts:
+            parts = ["/bin/sh" if POSIX else "cmd.exe"]
+        if POSIX and len(parts) == 1 and os.path.basename(parts[0]) in {"bash", "zsh", "sh", "fish"}:
+            parts.append("-l")
+        return parts
+
+    def _build_command(self, host: bool = False) -> list[str]:
+        parts = self._shell_command()
+        if not host:
+            return parts
+        if not POSIX:
+            raise RuntimeError("宿主机终端仅在 Linux 容器内可用")
+        nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
+        if not os.path.exists(nsenter):
+            raise RuntimeError("未找到 nsenter，请在镜像中安装 util-linux")
+        # Enter PID/mount/UTS/IPC/network namespaces of host PID 1 so the shell
+        # sees the real host filesystem, services and network. Requires
+        # CAP_SYS_ADMIN and a shared PID namespace (compose: pid: "host").
+        inner = " ".join(shlex.quote(part) for part in parts)
+        return [
+            nsenter, "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+            "/bin/sh", "-c", f"cd / && exec {inner}",
+        ]
+
+    def create(self, loop: asyncio.AbstractEventLoop, cols: int = 80, rows: int = 24,
+               cwd: str | None = None, host: bool = False) -> TerminalSession:
+        from . import runtime_config
+
+        limit = runtime_config.get_int(
+            "feature.terminal_max_sessions", get_settings().terminal_max_sessions)
+        command = self._build_command(host)
+        with self._lock:
+            self.reap()
+            if len(self._sessions) >= limit:
+                raise RuntimeError(f"terminal session limit reached ({limit})")
+            session = TerminalSession(uuid.uuid4().hex[:12], command,
+                                      "/" if host else (cwd or os.getcwd()),
+                                      cols, rows, loop, host=host)
+            self._sessions[session.id] = session
+            return session
+
+    def get(self, session_id: str) -> TerminalSession | None:
+        return self._sessions.get(session_id)
+
+    def remove(self, session_id: str) -> None:
+        with self._lock:
+            session = self._sessions.pop(session_id, None)
+        if session is not None:
+            session.close()
+
+    def reap(self) -> None:
+        for sid, session in list(self._sessions.items()):
+            if not session.alive:
+                session.close()
+                self._sessions.pop(sid, None)
+
+    def list(self) -> list[dict]:
+        self.reap()
+        return [s.info() for s in self._sessions.values()]
+
+    def close_all(self) -> None:
+        with self._lock:
+            for session in self._sessions.values():
+                session.close()
+            self._sessions.clear()
+
+
+terminals = TerminalManager()

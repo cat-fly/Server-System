@@ -1,0 +1,99 @@
+# Server System - 服务器状态监控与管理
+#
+# 启动：
+#   1) 复制 .env.example 为 .env 并设置 SSM_ADMIN_PASSWORD（强烈建议）
+#   2) docker compose up -d --build
+#   3) 浏览器打开 http://<服务器IP>:8000
+
+# 固定 Compose 项目名，避免因目录改名导致数据卷名漂移。
+name: server-system
+
+services:
+  server-system:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: server-system:1.0.0
+    container_name: server-system
+    restart: unless-stopped
+
+    # 与宿主机共享 PID 命名空间：进程列表、GPU 任务的 PID 以及 kill 操作
+    # 才能作用到宿主机进程。
+    pid: "host"
+
+    ports:
+      - "${SSM_PORT:-8000}:8000"
+
+    environment:
+      # 初始管理员（仅在数据库为空时创建），首次登录后请立即修改密码
+      SSM_ADMIN_ACCOUNT: ${SSM_ADMIN_ACCOUNT:-admin}
+      SSM_ADMIN_PASSWORD: ${SSM_ADMIN_PASSWORD:-admin123}
+      SSM_ADMIN_NAME: ${SSM_ADMIN_NAME:-系统管理员}
+      SSM_ADMIN_EMAIL: ${SSM_ADMIN_EMAIL:-admin@example.com}
+      SSM_SECRET_KEY: ${SSM_SECRET_KEY:-}
+      SSM_DATA_DIR: /data
+      SSM_SESSION_TTL: ${SSM_SESSION_TTL:-43200}
+      SSM_REFRESH_INTERVAL: ${SSM_REFRESH_INTERVAL:-2}
+      SSM_PROCESS_INTERVAL: ${SSM_PROCESS_INTERVAL:-5}
+      SSM_HISTORY_SIZE: ${SSM_HISTORY_SIZE:-900}
+      SSM_TOP_PROCESSES: ${SSM_TOP_PROCESSES:-30}
+      SSM_SHELL: ${SSM_SHELL:-/bin/bash}
+      SSM_TERMINAL_ENABLED: ${SSM_TERMINAL_ENABLED:-true}
+      # 宿主机终端（nsenter）初始开关；之后可在配置管理页面修改
+      SSM_HOST_TERMINAL: ${SSM_HOST_TERMINAL:-false}
+      SSM_ALLOW_PROCESS_CONTROL: ${SSM_ALLOW_PROCESS_CONTROL:-true}
+      SSM_HOST_ROOT: /host
+      # nvidia-container-toolkit 注入 nvidia-smi 所需
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+
+    volumes:
+      # SQLite 数据库、JWT 密钥等持久化数据
+      - server-data:/data
+      # 宿主机根文件系统（含 /proc、/sys 及各数据盘子挂载）只读挂到 /host，
+      # rslave 传播保证宿主机后续新增的挂载点也能被看到。
+      - type: bind
+        source: /
+        target: /host
+        read_only: true
+        bind:
+          propagation: rslave
+      # 终端会话的持久化工作目录（可选）
+      - ${SSM_WORKDIR:-/tmp/server-system}:/workspace
+
+    # 宿主机终端（nsenter）需要进入宿主机命名空间：
+    # - 上方 pid: "host" 提供宿主机 PID 视图
+    # - privileged 提供 CAP_SYS_ADMIN，并解除默认 seccomp / AppArmor 限制
+    # - userns_mode: host 避免 Docker 用户命名空间隔离导致 setns 被拒绝
+    # 注意：这等同于把宿主机 root 交给拥有 terminal.host 权限的账号，请仅授予可信管理员。
+    privileged: true
+    userns_mode: "host"
+
+    # ---- GPU ----
+    # 需要宿主机安装 nvidia-container-toolkit。
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # 等价的简写（compose v2.20+）：
+    # gpus: all
+
+    # 想让网络接口/IP/连接数完全等于宿主机视角，可改用 host 网络：
+    # network_mode: host
+    # （使用 host 网络时需删除上面的 ports 配置）
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  server-data:
+    # 固定卷名：重新 build、docker compose down、更换目录都不会丢数据。
+    # 备份/恢复请使用 scripts/backup.sh 与 scripts/restore.sh。
+    name: server-system-data
+    driver: local
