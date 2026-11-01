@@ -197,11 +197,12 @@ export function terminalUrl(
   cols: number,
   rows: number,
   serverId?: number | null,
-  mode?: 'container' | 'host',
+  sessionId?: string | null,
 ): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
   const params = new URLSearchParams({ cols: String(cols), rows: String(rows) });
   if (serverId) params.set('serverId', String(serverId));
-  if (mode === 'host') params.set('mode', 'host');
+  // Re-attaching to a live shell restores its screen and keeps commands running.
+  if (sessionId) params.set('sessionId', sessionId);
   return `${proto}://${window.location.host}/ws/terminal?${params.toString()}`;
 }

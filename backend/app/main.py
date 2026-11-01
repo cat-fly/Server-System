@@ -253,9 +253,8 @@ async def terminal_sessions(user=Depends(use_terminal), _=Depends(server_view)) 
     return {
         "enabled": runtime_config.get_bool("feature.terminal_enabled", True),
         "shell": "ssh",
-        "hostEnabled": runtime_config.get_bool("feature.host_terminal_enabled", False),
-        "hostAllowed": "terminal.host" in user_permissions(user),
-        "sessions": terminals.list(),
+        # Only expose the caller's own shells (admins see everything).
+        "sessions": terminals.list(user.id, include_all=_is_admin(user)),
     }
 
 
@@ -302,15 +301,12 @@ async def ws_stream(websocket: WebSocket) -> None:
 @app.websocket("/ws/terminal")
 async def ws_terminal(websocket: WebSocket) -> None:
     params = websocket.query_params
-    host_mode = params.get("mode") == "host"
 
     try:
         user = authenticate_ws(websocket, "terminal.use")
         if not user:
             await websocket.close(code=4401)
             return
-        if host_mode:
-            authenticate_ws(websocket, "terminal.host")
         if not view_access.ws_view_allowed(user):
             await websocket.close(code=4403)
             return
@@ -324,10 +320,6 @@ async def ws_terminal(websocket: WebSocket) -> None:
         await websocket.send_json({"type": "error", "message": "terminal is disabled"})
         await websocket.close(code=4403)
         return
-    if host_mode and not runtime_config.get_bool("feature.host_terminal_enabled", False):
-        await websocket.send_json({"type": "error", "message": "宿主机终端已在配置管理中关闭"})
-        await websocket.close(code=4403)
-        return
 
     from .terminal import terminals
 
@@ -338,8 +330,46 @@ async def ws_terminal(websocket: WebSocket) -> None:
         cwd = None
 
     raw_server = params.get("serverId")
-    server = None
-    if raw_server:
+    attach_id = params.get("sessionId")
+    try:
+        attach_server = int(raw_server) if raw_server else None
+    except ValueError:
+        attach_server = None
+    session = None
+
+    # Re-attach: the page was switched or refreshed but the shell is still alive.
+    if attach_id:
+        existing = terminals.get(attach_id)
+        # A shell is bound to the machine it was opened on, so a stale tab id from
+        # another server must not hijack it.
+        if (existing is None or not existing.alive
+                or getattr(existing, "server_id", None) != attach_server):
+            try:
+                await websocket.send_json({"type": "expired"})
+                await websocket.close(code=4404)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            return
+        if not terminals.belongs_to(existing, user.id, _is_admin(user)):
+            try:
+                await websocket.send_json({"type": "error", "message": "无权访问该终端会话"})
+                await websocket.close(code=4403)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            return
+        existing.mark_attached()
+        existing.resize(cols, rows)
+        session = existing
+        try:
+            await websocket.send_json({"type": "session", "data": session.info()})
+            replay = session.snapshot()
+            for start in range(0, len(replay), 32768):
+                await websocket.send_bytes(replay[start:start + 32768])
+        except (WebSocketDisconnect, RuntimeError):
+            session.mark_detached()
+            return
+
+    if session is None and raw_server:
         try:
             server = _require_server(resolve_server_id(int(raw_server)))
         except (ValueError, HTTPException) as exc:
@@ -347,31 +377,39 @@ async def ws_terminal(websocket: WebSocket) -> None:
             await websocket.send_json({"type": "error", "message": str(message)})
             await websocket.close(code=4404)
             return
-
-    try:
-        if server is not None:
+        try:
             # Opening an SSH shell blocks until the connection is established;
             # keep it off the event loop so other sessions stay responsive.
             session = await asyncio.to_thread(
                 terminals.create_remote,
-                server, asyncio.get_running_loop(), cols, rows)
-        else:
+                server, asyncio.get_running_loop(), cols, rows, user.id)
+        except RuntimeError as exc:
+            try:
+                await websocket.send_json({"type": "error", "message": str(exc)})
+                await websocket.close(code=4429)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            return
+
+    if session is None:
+        try:
             session = await asyncio.to_thread(
                 terminals.create,
-                asyncio.get_running_loop(), cols, rows, cwd, host_mode)
-    except RuntimeError as exc:
-        try:
-            await websocket.send_json({"type": "error", "message": str(exc)})
-            await websocket.close(code=4429)
-        except (WebSocketDisconnect, RuntimeError):
-            pass
-        return
+                asyncio.get_running_loop(), cols, rows, cwd, user.id)
+        except RuntimeError as exc:
+            try:
+                await websocket.send_json({"type": "error", "message": str(exc)})
+                await websocket.close(code=4429)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            return
 
-    try:
-        await websocket.send_json({"type": "session", "data": session.info()})
-    except (WebSocketDisconnect, RuntimeError):
-        terminals.remove(session.id)
-        return
+    if attach_id is None:
+        try:
+            await websocket.send_json({"type": "session", "data": session.info()})
+        except (WebSocketDisconnect, RuntimeError):
+            terminals.remove(session.id)
+            return
 
     async def pump_output() -> None:
         while True:
@@ -410,6 +448,10 @@ async def ws_terminal(websocket: WebSocket) -> None:
                 )
             elif kind == "ping":
                 await websocket.send_json({"type": "pong"})
+            elif kind == "close":
+                # The user closed the tab: drop the shell for real.
+                terminals.remove(session.id)
+                return
 
     output_task = asyncio.create_task(pump_output())
     input_task = asyncio.create_task(pump_input())
@@ -418,7 +460,8 @@ async def ws_terminal(websocket: WebSocket) -> None:
     finally:
         for task in (output_task, input_task):
             task.cancel()
-        terminals.remove(session.id)
+        # Keep the shell alive for re-attach (page switch / refresh).
+        session.mark_detached()
         try:
             await websocket.close()
         except (RuntimeError, ConnectionError):
@@ -430,6 +473,10 @@ def _bounded_int(value, default: int, low: int, high: int) -> int:
         return max(low, min(high, int(value)))
     except (TypeError, ValueError):
         return default
+
+
+def _is_admin(user) -> bool:
+    return bool(user and user.role and user.role.code == "admin")
 
 
 # --------------------------------------------------------------------------- #

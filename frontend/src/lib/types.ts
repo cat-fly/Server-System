@@ -378,7 +378,6 @@ export interface AuthStatus {
   user: SessionUser | null;
   permissions: string[];
   terminalEnabled: boolean;
-  hostTerminalEnabled: boolean;
   processControlEnabled: boolean;
   shell: string;
   hostRoot: string | null;
@@ -397,6 +396,10 @@ export interface AuthStatus {
     pageSize: number;
     notice: string;
     autoApprove: boolean;
+    /** Whether a user may hold reservations on several servers at once. */
+    multiServer?: boolean;
+    /** Whether a user may hold several reservations on the same server. */
+    multiGpuSameServer?: boolean;
   };
 }
 
@@ -469,10 +472,14 @@ export interface Eligibility {
   pageSize: number;
   notice: string;
   autoApprove: boolean;
+  allowMultiServer?: boolean;
+  allowMultiGpuSameServer?: boolean;
   canApply: boolean;
   reason: string | null;
   nextEligibleAt: string | null;
   gpus: GpuSummary[];
+  /** GPUs already held by the current user (one active request per card). */
+  busyGpus?: { index: number; until: string }[];
   pending: GpuApplication[];
   blocking: GpuApplication | null;
 }
@@ -505,13 +512,16 @@ export interface MyGpuStats {
   approvedHours: number;
   last30Hours: number;
   pendingCount: number;
+  activeCount?: number;
   nextEligibleAt: string | null;
 }
 
 export interface MyGpuOverview {
   active: GpuApplication | null;
+  activeList: GpuApplication[];
   upcoming: GpuApplication | null;
   pending: GpuApplication | null;
+  pendingList: GpuApplication[];
   recent: GpuApplication[];
   stats: MyGpuStats;
   serverTime: string;

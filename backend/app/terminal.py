@@ -11,7 +11,6 @@ import asyncio
 import json
 import os
 import shlex
-import shutil
 import socket
 import subprocess
 import threading
@@ -31,19 +30,27 @@ if POSIX:
 
 _MAX_PENDING_CHUNKS = 4096
 _READ_SIZE = 16384
+# Keep a detached session (page switched / browser refreshed) alive so the user
+# can re-attach and see the same shell plus its scrollback.
+_DETACHED_TTL = 30 * 60
+_SCROLLBACK_LIMIT = 512 * 1024
 
 
 class TerminalSession:
     def __init__(self, session_id: str, command: list[str], cwd: str | None,
                  cols: int, rows: int, loop: asyncio.AbstractEventLoop,
-                 host: bool = False) -> None:
+                 owner_id: int | None = None) -> None:
         self.id = session_id
         self.command = command
         self.cwd = cwd
-        self.mode = "host" if host else "container"
+        self.owner_id = owner_id
         self.cols = cols
         self.rows = rows
         self.created_at = time.time()
+        self.last_active = self.created_at
+        self.attached = True
+        # Raw output replay so a refreshed page can restore the screen.
+        self.scrollback = bytearray()
         self.exit_code: int | None = None
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=_MAX_PENDING_CHUNKS)
         self._loop = loop
@@ -107,7 +114,30 @@ class TerminalSession:
             self._closed = True
 
     def _emit(self, data: bytes) -> None:
+        self._remember(data)
         self._push(data)
+
+    def _remember(self, data: bytes) -> None:
+        self.scrollback.extend(data)
+        overflow = len(self.scrollback) - _SCROLLBACK_LIMIT
+        if overflow > 0:
+            del self.scrollback[:overflow]
+
+    def snapshot(self) -> bytes:
+        return bytes(self.scrollback)
+
+    def mark_attached(self) -> None:
+        self.attached = True
+        self.last_active = time.time()
+        try:
+            while True:
+                self.queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+
+    def mark_detached(self) -> None:
+        self.attached = False
+        self.last_active = time.time()
 
     def _emit_json(self, payload: dict) -> None:
         self._push(("json", payload))
@@ -191,7 +221,6 @@ class TerminalSession:
             "cols": self.cols,
             "rows": self.rows,
             "createdAt": self.created_at,
-            "mode": self.mode,
             "alive": self.alive,
             "exitCode": self.exit_code,
         }
@@ -201,17 +230,22 @@ class RemoteTerminalSession:
     """Interactive SSH shell on a managed server."""
 
     def __init__(self, session_id: str, server, cols: int, rows: int,
-                 loop: asyncio.AbstractEventLoop) -> None:
+                 loop: asyncio.AbstractEventLoop,
+                 owner_id: int | None = None) -> None:
         from .ssh import ssh_pool
 
         self.id = session_id
         self.server_id = server.id
         self.server_name = server.name
+        self.owner_id = owner_id
         self.command = ["ssh", f"{server.username}@{server.ip}:{server.ssh_port}"]
         self.cwd = "/"
         self.cols = cols
         self.rows = rows
         self.created_at = time.time()
+        self.last_active = self.created_at
+        self.attached = True
+        self.scrollback = bytearray()
         self.exit_code: int | None = None
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=_MAX_PENDING_CHUNKS)
         self._loop = loop
@@ -232,11 +266,34 @@ class RemoteTerminalSession:
                     break
                 if not data:
                     break
+                self._remember(data)
                 self._push(data)
         finally:
             self.exit_code = 0
             self._emit_json({"type": "exit", "code": 0})
             self._closed = True
+
+    def _remember(self, data: bytes) -> None:
+        self.scrollback.extend(data)
+        overflow = len(self.scrollback) - _SCROLLBACK_LIMIT
+        if overflow > 0:
+            del self.scrollback[:overflow]
+
+    def snapshot(self) -> bytes:
+        return bytes(self.scrollback)
+
+    def mark_attached(self) -> None:
+        self.attached = True
+        self.last_active = time.time()
+        try:
+            while True:
+                self.queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+
+    def mark_detached(self) -> None:
+        self.attached = False
+        self.last_active = time.time()
 
     def _emit_json(self, payload: dict) -> None:
         self._push(("json", payload))
@@ -326,43 +383,27 @@ class TerminalManager:
             parts.append("-l")
         return parts
 
-    def _build_command(self, host: bool = False) -> list[str]:
-        parts = self._shell_command()
-        if not host:
-            return parts
-        if not POSIX:
-            raise RuntimeError("宿主机终端仅在 Linux 容器内可用")
-        nsenter = shutil.which("nsenter") or "/usr/bin/nsenter"
-        if not os.path.exists(nsenter):
-            raise RuntimeError("未找到 nsenter，请在镜像中安装 util-linux")
-        # Enter PID/mount/UTS/IPC/network namespaces of host PID 1 so the shell
-        # sees the real host filesystem, services and network. Requires
-        # CAP_SYS_ADMIN and a shared PID namespace (compose: pid: "host").
-        inner = " ".join(shlex.quote(part) for part in parts)
-        return [
-            nsenter, "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
-            "/bin/sh", "-c", f"cd / && exec {inner}",
-        ]
-
     def create(self, loop: asyncio.AbstractEventLoop, cols: int = 80, rows: int = 24,
-               cwd: str | None = None, host: bool = False) -> TerminalSession:
+               cwd: str | None = None,
+               owner_id: int | None = None) -> TerminalSession:
         from . import runtime_config
 
         limit = runtime_config.get_int(
             "feature.terminal_max_sessions", get_settings().terminal_max_sessions)
-        command = self._build_command(host)
+        command = self._shell_command()
         with self._lock:
             self.reap()
             if len(self._sessions) >= limit:
                 raise RuntimeError(f"terminal session limit reached ({limit})")
             session = TerminalSession(uuid.uuid4().hex[:12], command,
-                                      "/" if host else (cwd or os.getcwd()),
-                                      cols, rows, loop, host=host)
+                                      cwd or os.getcwd(),
+                                      cols, rows, loop, owner_id=owner_id)
             self._sessions[session.id] = session
             return session
 
     def create_remote(self, server, loop: asyncio.AbstractEventLoop,
-                      cols: int = 80, rows: int = 24) -> RemoteTerminalSession:
+                      cols: int = 80, rows: int = 24,
+                      owner_id: int | None = None) -> RemoteTerminalSession:
         from . import runtime_config
 
         limit = runtime_config.get_int(
@@ -372,7 +413,7 @@ class TerminalManager:
             if len(self._sessions) >= limit:
                 raise RuntimeError(f"terminal session limit reached ({limit})")
             session = RemoteTerminalSession(
-                uuid.uuid4().hex[:12], server, cols, rows, loop)
+                uuid.uuid4().hex[:12], server, cols, rows, loop, owner_id=owner_id)
             self._sessions[session.id] = session
             return session
 
@@ -386,14 +427,23 @@ class TerminalManager:
             session.close()
 
     def reap(self) -> None:
+        now = time.time()
         for sid, session in list(self._sessions.items()):
-            if not session.alive:
+            expired = (not session.attached
+                       and now - session.last_active > _DETACHED_TTL)
+            if not session.alive or expired:
                 session.close()
                 self._sessions.pop(sid, None)
 
-    def list(self) -> list[dict]:
+    def list(self, user_id: int | None = None, include_all: bool = False) -> list[dict]:
         self.reap()
-        return [s.info() for s in self._sessions.values()]
+        return [
+            s.info() for s in self._sessions.values()
+            if include_all or user_id is None or s.owner_id in (None, user_id)
+        ]
+
+    def belongs_to(self, session, user_id: int | None, is_admin: bool) -> bool:
+        return is_admin or user_id is None or session.owner_id in (None, user_id)
 
     def close_all(self) -> None:
         with self._lock:

@@ -66,12 +66,26 @@ def _require_server(db: Session, server_id: int | None) -> Server:
     return server
 
 
-def _user_conflict(db: Session, user_id: int, start_at: datetime, end_at: datetime,
+def _allow_multi_server() -> bool:
+    """Whether a user may hold reservations on several machines at once."""
+    return runtime_config.get_bool("gpu.allow_multi_server", True)
+
+
+def _allow_multi_gpu() -> bool:
+    """Whether a user may hold several reservations on the same machine."""
+    return runtime_config.get_bool("gpu.allow_multi_gpu_same_server", False)
+
+
+def _user_conflict(db: Session, user_id: int, server_id: int | None,
+                   start_at: datetime, end_at: datetime,
                    exclude_id: int | None = None) -> GpuApplication | None:
+    """A user may hold reservations on several machines, but only one per box."""
     rows = (
-        _base_query(db)
-        .filter(GpuApplication.user_id == user_id,
-                GpuApplication.status.in_(ACTIVE_STATUSES))
+        _base_query(db).filter(
+            GpuApplication.user_id == user_id,
+            GpuApplication.server_id == server_id,
+            GpuApplication.status.in_(ACTIVE_STATUSES),
+        )
         .all()
     )
     for row in rows:
@@ -80,6 +94,52 @@ def _user_conflict(db: Session, user_id: int, start_at: datetime, end_at: dateti
         if _overlap(start_at, end_at, row.start_at, row.end_at):
             return row
     return None
+
+
+def _gpu_holds(db: Session, user_id: int, server_id: int | None,
+               exclude_id: int | None = None) -> dict[int, datetime]:
+    """GPUs already requested by this user, with the time they free up.
+
+    One user holds at most one active reservation per GPU, so a second request
+    for the same card is rejected until the current one ends.
+    """
+    now = utcnow()
+    query = _base_query(db).filter(
+        GpuApplication.user_id == user_id,
+        GpuApplication.server_id == server_id,
+        GpuApplication.status.in_(ACTIVE_STATUSES),
+        GpuApplication.gpu_index.isnot(None),
+        GpuApplication.end_at > now,
+    )
+    if exclude_id:
+        query = query.filter(GpuApplication.id != exclude_id)
+    holds: dict[int, datetime] = {}
+    for row in query.all():
+        index = int(row.gpu_index)  # type: ignore[arg-type]
+        current = holds.get(index)
+        if current is None or row.end_at > current:
+            holds[index] = row.end_at
+    return holds
+
+
+def _other_server_block(db: Session, user_id: int,
+                        server_id: int | None) -> GpuApplication | None:
+    """An application still held on another machine (cross-server limit)."""
+    now = utcnow()
+    return (
+        _base_query(db)
+        .filter(GpuApplication.user_id == user_id,
+                GpuApplication.server_id.isnot(None),
+                GpuApplication.server_id != server_id,
+                GpuApplication.status.in_(ACTIVE_STATUSES),
+                GpuApplication.end_at > now)
+        .order_by(GpuApplication.end_at.desc())
+        .first()
+    )
+
+
+def _server_name(row: GpuApplication) -> str:
+    return row.server.name if row.server is not None else f"服务器 {row.server_id}"
 
 
 def _gpu_conflict(db: Session, server_id: int | None, gpu_index: int,
@@ -119,11 +179,13 @@ def _available_any_gpu(db: Session, server_id: int | None,
     return any(device["index"] not in busy for device in devices)
 
 
-def _blocking_application(db: Session, user_id: int) -> GpuApplication | None:
+def _blocking_application(db: Session, user_id: int,
+                          server_id: int | None) -> GpuApplication | None:
     now = utcnow()
     return (
         _base_query(db)
         .filter(GpuApplication.user_id == user_id,
+                GpuApplication.server_id == server_id,
                 GpuApplication.status == "approved",
                 GpuApplication.end_at > now)
         .order_by(GpuApplication.end_at.desc())
@@ -134,27 +196,48 @@ def _blocking_application(db: Session, user_id: int) -> GpuApplication | None:
 def eligibility_payload(db: Session, user: User, server_id: int) -> dict:
     enabled = runtime_config.get_bool("gpu.application_enabled", True)
     max_days = runtime_config.get_int("gpu.application_max_days", 7)
+    multi_server = _allow_multi_server()
+    multi_gpu = _allow_multi_gpu()
 
+    # The list is also shown in the UI, so it is always returned; it only blocks
+    # new applications when several GPUs per server are not allowed.
     pending = (
         _base_query(db)
-        .filter(GpuApplication.user_id == user.id, GpuApplication.status == "pending")
+        .filter(GpuApplication.user_id == user.id,
+                GpuApplication.server_id == server_id,
+                GpuApplication.status == "pending")
         .order_by(GpuApplication.start_at)
         .all()
     )
-    blocking = _blocking_application(db, user.id)
+    blocking = None if multi_gpu else _blocking_application(db, user.id, server_id)
+    other = None if multi_server else _other_server_block(db, user.id, server_id)
     all_devices = _server_devices(server_id)
     devices = gpu_settings.filter_application(server_id, all_devices)
+    # With several GPUs per server allowed, each card can only be requested once
+    # at a time - GPUs already held by this user are reported for the UI.
+    holds = _gpu_holds(db, user.id, server_id) if multi_gpu else {}
+    busy = [
+        {"index": d["index"], "until": iso(holds[d["index"]])}
+        for d in devices if d["index"] in holds
+    ]
+    all_busy = multi_gpu and bool(devices) and len(busy) >= len(devices)
 
-    can = enabled and bool(devices) and not pending and blocking is None
+    can = (enabled and bool(devices) and blocking is None and other is None
+           and not all_busy and (multi_gpu or not pending))
     if not enabled:
         reason = "管理员已关闭 GPU 申请"
     elif not devices:
         reason = ("该服务器未检测到可用的 GPU" if not all_devices
                   else "该服务器当前没有开放申请的 GPU")
-    elif pending:
-        reason = "你有一条待审核的申请，审核完成前无法再次申请"
+    elif other is not None:
+        reason = (f"已关闭跨服务器同时申请，你在「{_server_name(other)}」上"
+                  f"还有未结束的申请（{iso(other.end_at)} 前）")
+    elif all_busy:
+        reason = "该服务器每张可申请的 GPU 上你都有未结束的申请，结束后才能再次申请"
+    elif pending and not multi_gpu:
+        reason = "该服务器上你有一条待审核的申请，审核完成前无法再次申请"
     elif blocking is not None:
-        reason = "当前申请尚未到期，到期后才能再次申请"
+        reason = "该服务器上的申请尚未到期，到期后才能再次申请"
     else:
         reason = None
 
@@ -165,6 +248,8 @@ def eligibility_payload(db: Session, user: User, server_id: int) -> dict:
         "autoApprove": runtime_config.get_bool("gpu.application_auto_approve", False),
         "pageSize": runtime_config.get_int("ui.application_page_size", 10),
         "notice": runtime_config.get_str("ui.gpu_application_notice", ""),
+        "allowMultiServer": multi_server,
+        "allowMultiGpuSameServer": multi_gpu,
         "canApply": can,
         "reason": reason,
         "nextEligibleAt": iso(blocking.end_at) if blocking else None,
@@ -172,6 +257,7 @@ def eligibility_payload(db: Session, user: User, server_id: int) -> dict:
             {"index": d["index"], "name": d.get("name"), "uuid": d.get("uuid")}
             for d in devices
         ],
+        "busyGpus": busy,
         "pending": [row.to_dict() for row in pending],
         "blocking": blocking.to_dict() if blocking else None,
     }
@@ -230,11 +316,17 @@ def my_overview(user: User = Depends(can_apply), db: Session = Depends(get_db)) 
         .order_by(GpuApplication.created_at.desc())
         .all()
     )
-    active = next((r for r in rows if r.status == "approved" and r.start_at <= now < r.end_at), None)
+    active_list = sorted(
+        (r for r in rows if r.status == "approved" and r.start_at <= now < r.end_at),
+        key=lambda r: r.end_at,
+    )
+    active = active_list[0] if active_list else None
     upcoming = next(
         (r for r in sorted(rows, key=lambda r: r.start_at)
          if r.status == "approved" and r.start_at > now), None)
-    pending = next((r for r in rows if r.status == "pending"), None)
+    pending_list = sorted((r for r in rows if r.status == "pending"),
+                          key=lambda r: r.start_at)
+    pending = pending_list[0] if pending_list else None
 
     approved = [r for r in rows if r.status in {"approved", "released"}]
     approved_hours = sum(
@@ -247,21 +339,26 @@ def my_overview(user: User = Depends(can_apply), db: Session = Depends(get_db)) 
         if end > start:
             used_seconds += (end - start).total_seconds()
 
-    next_eligible = max(
+    # Reservations are per server, so the first free slot is the earliest end.
+    # When several GPUs per server are allowed the user can apply right away.
+    next_eligible = None if _allow_multi_gpu() else min(
         (r.end_at for r in rows if r.status == "approved" and r.end_at > now),
         default=None,
     )
     return {
         "active": active.to_dict() if active else None,
+        "activeList": [r.to_dict() for r in active_list],
         "upcoming": upcoming.to_dict() if upcoming else None,
         "pending": pending.to_dict() if pending else None,
+        "pendingList": [r.to_dict() for r in pending_list],
         "recent": [r.to_dict() for r in rows[:8]],
         "stats": {
             "totalApplications": len(rows),
             "approvedCount": len(approved),
             "approvedHours": round(approved_hours, 1),
             "last30Hours": round(used_seconds / 3600, 1),
-            "pendingCount": 1 if pending else 0,
+            "pendingCount": len(pending_list),
+            "activeCount": len(active_list),
             "nextEligibleAt": iso(next_eligible),
         },
         "serverTime": iso(now),
@@ -442,27 +539,52 @@ def create_application(payload: ApplicationCreate, user: User = Depends(can_appl
     if not gpu_settings.application_enabled(server_id, gpu_index):
         raise HTTPException(status_code=400, detail=f"GPU {gpu_index} 当前未开放申请")
 
-    pending = (
-        db.query(GpuApplication)
-        .filter(GpuApplication.user_id == user.id, GpuApplication.status == "pending")
-        .count()
-    )
-    if pending:
-        raise HTTPException(status_code=409, detail="你有一条待审核的申请，请等待审核结果")
+    multi_server = _allow_multi_server()
+    multi_gpu = _allow_multi_gpu()
 
-    blocking = _blocking_application(db, user.id)
-    if blocking is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"上次申请尚未到期（{iso(blocking.end_at)}），到期后才能再次申请",
-        )
+    if not multi_server:
+        other = _other_server_block(db, user.id, server_id)
+        if other is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(f"管理员已关闭跨服务器同时申请：你在「{_server_name(other)}」上"
+                        f"还有未结束的申请（{iso(other.end_at)} 前）"),
+            )
 
-    conflict = _user_conflict(db, user.id, start_at, end_at)
-    if conflict is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"与已有申请时间重叠（{iso(conflict.start_at)} ~ {iso(conflict.end_at)}）",
+    if not multi_gpu:
+        pending = (
+            db.query(GpuApplication)
+            .filter(GpuApplication.user_id == user.id,
+                    GpuApplication.server_id == server_id,
+                    GpuApplication.status == "pending")
+            .count()
         )
+        if pending:
+            raise HTTPException(status_code=409, detail="该服务器上你有一条待审核的申请，请等待审核结果")
+
+        blocking = _blocking_application(db, user.id, server_id)
+        if blocking is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"该服务器上的申请尚未到期（{iso(blocking.end_at)}），到期后才能再次申请",
+            )
+
+        conflict = _user_conflict(db, user.id, server_id, start_at, end_at)
+        if conflict is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"你在该服务器上已有时间重叠的申请（{iso(conflict.start_at)} ~ {iso(conflict.end_at)}）",
+            )
+    else:
+        # Multiple GPUs per server are allowed, but one user holds at most one
+        # reservation per GPU - another request must wait until it ends.
+        held_until = _gpu_holds(db, user.id, server_id).get(gpu_index)
+        if held_until is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(f"你在该服务器的 GPU {gpu_index} 上已有未结束的申请"
+                        f"（至 {iso(held_until)}），结束后才能再次申请"),
+            )
 
     gpu_conflict = _gpu_conflict(db, server_id, gpu_index, start_at, end_at)
     if gpu_conflict is not None:
@@ -559,13 +681,32 @@ def review_application(application_id: int, payload: ReviewPayload,
         raise HTTPException(status_code=400, detail="decision 必须为 approve 或 reject")
 
     if payload.decision == "approve":
-        conflict = _user_conflict(db, row.user_id, row.start_at, row.end_at, exclude_id=row.id)
-        if conflict is not None:
-            raise HTTPException(
-                status_code=409,
-                detail=f"该用户已有时间重叠的申请（ID {conflict.id}），无法通过",
-            )
+        if not _allow_multi_server():
+            other = _other_server_block(db, row.user_id, row.server_id)
+            if other is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"管理员已关闭跨服务器同时申请：该用户在「{_server_name(other)}」上"
+                            f"还有未结束的申请（ID {other.id}），无法通过"),
+                )
         if row.gpu_index is not None:
+            if not _allow_multi_gpu():
+                conflict = _user_conflict(db, row.user_id, row.server_id,
+                                          row.start_at, row.end_at, exclude_id=row.id)
+                if conflict is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"该用户在同一服务器上已有时间重叠的申请（ID {conflict.id}），无法通过",
+                    )
+            else:
+                held_until = _gpu_holds(db, row.user_id, row.server_id,
+                                        exclude_id=row.id).get(row.gpu_index)
+                if held_until is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(f"该用户在同一张 GPU 上已有未结束的申请"
+                                f"（至 {iso(held_until)}），无法通过"),
+                    )
             gpu_conflict = _gpu_conflict(db, row.server_id, row.gpu_index,
                                          row.start_at, row.end_at, exclude_id=row.id)
             if gpu_conflict is not None:

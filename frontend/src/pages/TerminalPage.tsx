@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { ConfirmDialog } from '../components/ConfirmDialog';
 import { IconClose, IconPlus, IconRefresh } from '../components/Icons';
 import { Empty } from '../components/ui';
 import { terminalUrl } from '../lib/api';
@@ -12,6 +11,7 @@ export interface TerminalApi {
   send: (text: string, enter?: boolean) => void;
   clear: () => void;
   reconnect: () => void;
+  close: () => void;
   focus: () => void;
 }
 
@@ -21,14 +21,12 @@ interface SessionInfo {
   cwd: string;
   cols: number;
   rows: number;
-  mode?: 'container' | 'host';
 }
-
-type TerminalMode = 'container' | 'host';
 
 interface TermTab {
   id: number;
-  mode: TerminalMode;
+  /** Backend shell id: lets the page re-attach after switching or refreshing. */
+  sessionId: string | null;
 }
 
 type Status = 'connecting' | 'open' | 'closed' | 'exited' | 'error';
@@ -59,27 +57,92 @@ const QUICK_COMMANDS = [
 
 let tabSeq = 1;
 
+const STORAGE_PREFIX = 'ssm.terminal.tabs';
+
+function storageKey(serverId: number | null): string {
+  return `${STORAGE_PREFIX}.${serverId ?? 'local'}`;
+}
+
+function nextTabId(): number {
+  // Time-based ids keep tabs unique across servers and page reloads, so React
+  // never reuses a terminal view that belongs to another server's shell.
+  tabSeq = Math.max(tabSeq + 1, Date.now());
+  return tabSeq;
+}
+
+/** Tabs are persisted per server so switching pages or refreshing restores them. */
+function loadTabs(serverId: number | null): { tabs: TermTab[]; active: number } {
+  try {
+    const raw = window.localStorage.getItem(storageKey(serverId));
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tabs?: TermTab[]; active?: number };
+      const tabs = (parsed.tabs ?? [])
+        .filter((tab) => typeof tab?.id === 'number')
+        .map((tab) => ({
+          id: tab.id,
+          sessionId: typeof tab.sessionId === 'string' ? tab.sessionId : null,
+        }));
+      if (tabs.length) {
+        tabSeq = Math.max(tabSeq, ...tabs.map((tab) => tab.id));
+        const active = tabs.some((tab) => tab.id === parsed.active)
+          ? (parsed.active as number)
+          : tabs[0].id;
+        return { tabs, active };
+      }
+    }
+  } catch {
+    /* corrupted storage - start clean */
+  }
+  const id = nextTabId();
+  return { tabs: [{ id, sessionId: null }], active: id };
+}
+
 export default function TerminalPage({
   auth, serverId, server,
 }: { auth: AuthStatus; serverId: number | null; server?: ServerOption | null }) {
-  const [tabs, setTabs] = useState<TermTab[]>(() => [{ id: 1, mode: 'container' }]);
-  const [active, setActive] = useState<number>(1);
-  const [confirmHost, setConfirmHost] = useState(false);
+  const bootstrap = useRef(loadTabs(serverId));
+  const [tabs, setTabs] = useState<TermTab[]>(bootstrap.current.tabs);
+  const [active, setActive] = useState<number>(bootstrap.current.active);
   const apis = useRef(new Map<number, TerminalApi>());
   const statuses = useRef(new Map<number, { status: Status; session?: SessionInfo }>());
   const [, forceRender] = useState(0);
   const serverRef = useRef<number | null>(serverId);
+  const persistedServer = useRef<number | null>(serverId);
 
-  // Terminals are bound to one machine: switching servers starts a clean set.
+  // Terminals are bound to one machine: each server keeps its own tab set.
   useEffect(() => {
     if (serverRef.current === serverId) return;
     serverRef.current = serverId;
-    tabSeq += 1;
-    setTabs([{ id: tabSeq, mode: 'container' }]);
-    setActive(tabSeq);
-    apis.current.clear();
-    statuses.current.clear();
+    const restored = loadTabs(serverId);
+    setTabs(restored.tabs);
+    setActive(restored.active);
   }, [serverId]);
+
+  // Drop bookkeeping of tabs that no longer exist (e.g. after a server switch).
+  useEffect(() => {
+    const ids = new Set(tabs.map((tab) => tab.id));
+    for (const key of Array.from(apis.current.keys())) {
+      if (!ids.has(key)) apis.current.delete(key);
+    }
+    for (const key of Array.from(statuses.current.keys())) {
+      if (!ids.has(key)) statuses.current.delete(key);
+    }
+  }, [tabs]);
+
+  // Persist tabs (including shell ids) so a refresh can re-attach.
+  useEffect(() => {
+    if (persistedServer.current !== serverId) {
+      // Wait for the restore effect above before writing this server's state.
+      persistedServer.current = serverId;
+      return;
+    }
+    try {
+      window.localStorage.setItem(
+        storageKey(serverId), JSON.stringify({ tabs, active }));
+    } catch {
+      /* storage full - terminals still work, just not restored */
+    }
+  }, [tabs, active, serverId]);
 
   const publish = useCallback((id: number, value: { status: Status; session?: SessionInfo }) => {
     statuses.current.set(id, value);
@@ -91,14 +154,21 @@ export default function TerminalPage({
     else apis.current.delete(id);
   }, []);
 
-  const addTab = useCallback((mode: TerminalMode = 'container') => {
-    tabSeq += 1;
-    const id = tabSeq;
-    setTabs((prev) => [...prev, { id, mode }]);
+  const bindSession = useCallback((id: number, sessionId: string | null) => {
+    setTabs((prev) => prev.map((tab) => (
+      tab.id === id && tab.sessionId !== sessionId ? { ...tab, sessionId } : tab
+    )));
+  }, []);
+
+  const addTab = useCallback(() => {
+    const id = nextTabId();
+    setTabs((prev) => [...prev, { id, sessionId: null }]);
     setActive(id);
   }, []);
 
   const closeTab = useCallback((id: number) => {
+    // Tell the backend to drop the shell instead of keeping it for re-attach.
+    apis.current.get(id)?.close();
     const next = tabs.filter((t) => t.id !== id);
     setTabs(next);
     if (active === id) setActive(next[next.length - 1]?.id ?? 0);
@@ -123,15 +193,12 @@ export default function TerminalPage({
   }
 
   const currentStatus = statuses.current.get(active);
-  const activeTab = tabs.find((t) => t.id === active);
-  const hostAllowed = auth.hostTerminalEnabled && auth.permissions.includes('terminal.host');
 
   return (
     <>
       <div className="term-toolbar">
         <span className="chip info mono">{auth.shell || 'shell'}</span>
         {server && <span className="chip mono" title={server.ip}>SSH · {server.name}</span>}
-        {activeTab?.mode === 'host' && !serverId && <span className="chip crit">宿主机 root</span>}
         {currentStatus?.session && (
           <span className="chip mono" title="工作目录">{currentStatus.session.cwd}</span>
         )}
@@ -159,17 +226,11 @@ export default function TerminalPage({
         <button className="btn sm" onClick={() => apis.current.get(active)?.reconnect()}>
           <IconRefresh /> 重连
         </button>
-        <button className="btn sm primary" onClick={() => addTab('container')}><IconPlus /> 新建</button>
-        {!serverId && hostAllowed && (
-          <button className="btn sm danger" title="以宿主机 root 身份执行命令"
-            onClick={() => setConfirmHost(true)}>
-            宿主机终端
-          </button>
-        )}
+        <button className="btn sm primary" onClick={addTab}><IconPlus /> 新建</button>
       </div>
 
       <div className="term-tabs" role="tablist">
-        {tabs.map((tab) => {
+        {tabs.map((tab, index) => {
           const id = tab.id;
           const status = statuses.current.get(id)?.status;
           return (
@@ -182,7 +243,7 @@ export default function TerminalPage({
                 onClick={() => setActive(id)}
               >
                 <span className={`dot ${status === 'open' ? 'ok' : status === 'exited' ? 'crit' : 'warn'}`} />
-                {tab.mode === 'host' ? '宿主机' : '终端'} {id}
+                终端 {index + 1}
               </button>
               {tabs.length > 1 && (
                 <button
@@ -206,11 +267,12 @@ export default function TerminalPage({
           <div key={tab.id} className="term-stage" style={{ display: tab.id === active ? 'block' : 'none' }}>
             <TerminalView
               tabId={tab.id}
-              mode={tab.mode}
               serverId={serverId}
+              initialSessionId={tab.sessionId}
               visible={tab.id === active}
               onApi={(api) => register(tab.id, api)}
               onStatus={(value) => publish(tab.id, value)}
+              onSessionId={(sessionId) => bindSession(tab.id, sessionId)}
             />
           </div>
         ))}
@@ -222,23 +284,6 @@ export default function TerminalPage({
           </div>
         )}
       </div>
-
-      <ConfirmDialog
-        open={confirmHost}
-        title="打开宿主机终端"
-        description="该终端会进入宿主机命名空间，等同于以 root 身份直接登录服务器。"
-        fields={[
-          { label: '执行身份', value: '宿主机 root' },
-          { label: '可执行操作', value: '安装软件、启停服务、修改系统文件、管理 Docker' },
-          { label: '风险提示', value: '误操作会直接影响宿主机，请确认当前账号可信' },
-        ]}
-        confirmText="打开宿主机终端"
-        onCancel={() => setConfirmHost(false)}
-        onConfirm={() => {
-          setConfirmHost(false);
-          addTab('host');
-        }}
-      />
     </>
   );
 }
@@ -256,19 +301,23 @@ function statusLabel(status?: Status) {
 
 interface TerminalViewProps {
   tabId: number;
-  mode: TerminalMode;
   serverId: number | null;
+  initialSessionId: string | null;
   visible: boolean;
   onApi: (api: TerminalApi | null) => void;
   onStatus: (value: { status: Status; session?: SessionInfo }) => void;
+  onSessionId: (sessionId: string | null) => void;
 }
 
-function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: TerminalViewProps) {
+function TerminalView({
+  tabId, serverId, initialSessionId, visible, onApi, onStatus, onSessionId,
+}: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<SessionInfo | null>(null);
+  const sessionIdRef = useRef<string | null>(initialSessionId);
   const disposedRef = useRef(false);
 
   useEffect(() => {
@@ -300,9 +349,10 @@ function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: Termi
       /* host may be hidden on first paint */
     }
 
-    term.writeln(mode === 'host'
-      ? '\x1b[31m宿主机终端（root）\x1b[0m — 命令直接作用于宿主机，请谨慎操作。'
-      : '\x1b[38;5;39mServer System Terminal\x1b[0m — 输入命令后回车执行，Ctrl+D 或 exit 退出。');
+    // A re-attached shell replays its own screen, so only greet fresh sessions.
+    if (!initialSessionId) {
+      term.writeln('\x1b[38;5;39mServer System Terminal\x1b[0m — 输入命令后回车执行，Ctrl+D 或 exit 退出。');
+    }
 
     // Every connection gets a generation id. Callbacks from a superseded socket
     // must not touch shared state - otherwise the old socket's onclose would
@@ -311,6 +361,7 @@ function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: Termi
     let retries = 0;
     let retryTimer: number | null = null;
     let exited = false;
+    let expired = false;
     let warnedOffline = false;
 
     const connect = () => {
@@ -321,8 +372,8 @@ function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: Termi
 
       const dims = safeDims(fit);
       onStatus({ status: 'connecting', session: sessionRef.current ?? undefined });
-      const socket = new WebSocket(
-        terminalUrl(dims.cols, dims.rows, serverId, serverId ? undefined : mode));
+      const socket = new WebSocket(terminalUrl(
+        dims.cols, dims.rows, serverId, sessionIdRef.current));
       socket.binaryType = 'arraybuffer';
       socketRef.current = socket;
 
@@ -345,9 +396,20 @@ function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: Termi
           }
           if (message.type === 'session' && message.data) {
             sessionRef.current = message.data;
+            sessionIdRef.current = message.data.id;
+            onSessionId(message.data.id);
             onStatus({ status: 'open', session: message.data });
+          } else if (message.type === 'expired') {
+            // The shell was closed or timed out while the page was away.
+            expired = true;
+            sessionRef.current = null;
+            sessionIdRef.current = null;
+            onSessionId(null);
+            term.writeln('\r\n\x1b[33m[原会话已结束，正在创建新的 Shell…]\x1b[0m');
           } else if (message.type === 'exit') {
             exited = true;
+            sessionIdRef.current = null;
+            onSessionId(null);
             term.writeln(`\r\n\x1b[33m[Shell 已退出，code=${message.code ?? 0}。点击「重连」或「新建」开启新会话]\x1b[0m`);
             onStatus({ status: 'exited', session: sessionRef.current ?? undefined });
           } else if (message.type === 'error') {
@@ -371,6 +433,13 @@ function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: Termi
 
         if (exited) {
           onStatus({ status: 'exited', session: sessionRef.current ?? undefined });
+          return;
+        }
+
+        if (expired) {
+          expired = false;
+          retries = 0;
+          retryTimer = window.setTimeout(connect, 150);
           return;
         }
 
@@ -454,6 +523,21 @@ function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: Termi
         connect();
       },
       focus: () => term.focus(),
+      close: () => {
+        // Ask the server to terminate this shell (used when the tab is closed).
+        const socket = socketRef.current;
+        try {
+          socket?.send(JSON.stringify({ type: 'close' }));
+        } catch {
+          /* socket already gone */
+        }
+        disposedRef.current = true;
+        try {
+          socket?.close();
+        } catch {
+          /* already closed */
+        }
+      },
     });
 
     return () => {
@@ -474,7 +558,7 @@ function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: Termi
       termRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId, mode, serverId]);
+  }, [tabId, serverId]);
 
   useEffect(() => {
     if (!visible) return;

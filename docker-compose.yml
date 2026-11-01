@@ -17,10 +17,8 @@ services:
     container_name: server-system
     restart: unless-stopped
 
-    # 与宿主机共享 PID 命名空间：进程列表、GPU 任务的 PID 以及 kill 操作
-    # 才能作用到宿主机进程。
-    pid: "host"
-
+    # 所有服务器（含本机）的指标采集、进程与 GPU 管理、终端都通过 SSH 在远端执行，
+    # 容器本身不需要宿主机 PID / 特权命名空间。
     ports:
       - "${SSM_PORT:-8000}:8000"
 
@@ -39,8 +37,6 @@ services:
       SSM_TOP_PROCESSES: ${SSM_TOP_PROCESSES:-30}
       SSM_SHELL: ${SSM_SHELL:-/bin/bash}
       SSM_TERMINAL_ENABLED: ${SSM_TERMINAL_ENABLED:-true}
-      # 宿主机终端（nsenter）初始开关；之后可在配置管理页面修改
-      SSM_HOST_TERMINAL: ${SSM_HOST_TERMINAL:-false}
       SSM_ALLOW_PROCESS_CONTROL: ${SSM_ALLOW_PROCESS_CONTROL:-true}
       SSM_HOST_ROOT: /host
       # nvidia-container-toolkit 注入 nvidia-smi 所需
@@ -60,14 +56,6 @@ services:
           propagation: rslave
       # 终端会话的持久化工作目录（可选）
       - ${SSM_WORKDIR:-/tmp/server-system}:/workspace
-
-    # 宿主机终端（nsenter）需要进入宿主机命名空间：
-    # - 上方 pid: "host" 提供宿主机 PID 视图
-    # - privileged 提供 CAP_SYS_ADMIN，并解除默认 seccomp / AppArmor 限制
-    # - userns_mode: host 避免 Docker 用户命名空间隔离导致 setns 被拒绝
-    # 注意：这等同于把宿主机 root 交给拥有 terminal.host 权限的账号，请仅授予可信管理员。
-    privileged: true
-    userns_mode: "host"
 
     # ---- GPU（可选）----
     # 多服务器模式下，GPU 由「服务器管理」中配置的远程服务器通过 SSH 采集，

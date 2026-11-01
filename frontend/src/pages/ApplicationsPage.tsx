@@ -88,6 +88,33 @@ function rangeLabel(date: string, time: string): string {
   return `${value.getFullYear()}/${pad(value.getMonth() + 1)}/${pad(value.getDate())} ${pad(value.getHours())}:${pad(value.getMinutes())}`;
 }
 
+/** Overlap of several GPUs' free windows, so one window fits every selected card. */
+function intersectSlots(lists: FreeSlot[][]): FreeSlot[] {
+  if (!lists.length) return [];
+  const toRange = (slot: FreeSlot) => ({
+    start: new Date(slot.startAt).getTime(),
+    end: new Date(slot.endAt).getTime(),
+  });
+  let current = lists[0].map(toRange);
+  for (let i = 1; i < lists.length; i += 1) {
+    const next = lists[i].map(toRange);
+    const merged: { start: number; end: number }[] = [];
+    current.forEach((a) => {
+      next.forEach((b) => {
+        const start = Math.max(a.start, b.start);
+        const end = Math.min(a.end, b.end);
+        if (end > start) merged.push({ start, end });
+      });
+    });
+    current = merged.sort((a, b) => a.start - b.start);
+    if (!current.length) break;
+  }
+  return current.map((range) => ({
+    startAt: new Date(range.start).toISOString(),
+    endAt: new Date(range.end).toISOString(),
+  }));
+}
+
 function spanText(ms: number): string {
   const minutes = Math.max(1, Math.round(ms / 60000));
   if (minutes >= 1440) {
@@ -149,7 +176,8 @@ export default function ApplicationsPage({
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [noticeAgreed, setNoticeAgreed] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
-  const [gpuIndex, setGpuIndex] = useState('');
+  // Several GPUs on the same server can be requested in one go.
+  const [gpuSelection, setGpuSelection] = useState<string[]>([]);
   const [startDate, setStartDate] = useState('');
   const [startTime, setStartTime] = useState('00:00');
   const [endDate, setEndDate] = useState('');
@@ -240,6 +268,10 @@ export default function ApplicationsPage({
   const maxDays = eligibility?.maxDays ?? auth.application.maxDays;
   const autoApprove = eligibility?.autoApprove ?? auth.application.autoApprove ?? false;
   const notice = (eligibility?.notice ?? auth.application.notice ?? '').trim();
+  // Admin-configurable concurrency limits.
+  const multiServer = eligibility?.allowMultiServer ?? auth.application.multiServer ?? true;
+  const multiGpu = eligibility?.allowMultiGpuSameServer
+    ?? auth.application.multiGpuSameServer ?? false;
   const quickDurations = useMemo(() => {
     const presets = [
       { label: '1 小时', hours: 1 },
@@ -254,14 +286,41 @@ export default function ApplicationsPage({
   }, [maxDays]);
 
   const slotDays = Math.min(30, Math.max(maxDays, 7));
+  const gpuOptions = eligibility?.gpus ?? timeline?.gpus ?? [];
+  const gpuSelectionKey = gpuSelection.join(',');
+  const gpuIndex = gpuSelection[0] ?? '';
+  // Cards already requested by this user: one active request per GPU.
+  const busyGpuMap = useMemo(() => {
+    const map = new Map<number, string>();
+    (eligibility?.busyGpus ?? []).forEach((item) => map.set(item.index, item.until));
+    return map;
+  }, [eligibility]);
 
+  const toggleGpu = (value: string) => {
+    if (busyGpuMap.has(Number(value))) return;
+    setPickedSlot(null);
+    setGpuSelection((prev) => {
+      const next = prev.includes(value)
+        ? prev.filter((item) => item !== value)
+        : [...prev, value];
+      return next.sort((a, b) => Number(a) - Number(b));
+    });
+  };
+
+  // Free windows shared by every selected GPU, so one window fits them all.
   useEffect(() => {
-    if (!formOpen || !gpuIndex) return;
+    if (!formOpen || gpuSelection.length === 0) {
+      setSlots([]);
+      setSlotsError(null);
+      return;
+    }
     let alive = true;
     setSlotsLoading(true);
     setSlotsError(null);
-    api.freeSlots(Number(gpuIndex), slotDays, serverId)
-      .then((res) => { if (alive) setSlots(res.slots); })
+    Promise.all(gpuSelection.map((index) => api.freeSlots(Number(index), slotDays, serverId)))
+      .then((results) => {
+        if (alive) setSlots(intersectSlots(results.map((res) => res.slots)));
+      })
       .catch((err) => {
         if (!alive) return;
         setSlots([]);
@@ -269,7 +328,9 @@ export default function ApplicationsPage({
       })
       .finally(() => { if (alive) setSlotsLoading(false); });
     return () => { alive = false; };
-  }, [formOpen, gpuIndex, slotDays, serverId]);
+    // gpuSelectionKey covers the array identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formOpen, gpuSelectionKey, slotDays, serverId]);
 
   const startApply = () => {
     if (notice) {
@@ -290,7 +351,8 @@ export default function ApplicationsPage({
     setEndDate(toDateInput(end));
     setEndTime(toTimeInput(end));
     const gpus = eligibility?.gpus ?? timeline?.gpus ?? [];
-    setGpuIndex(gpus.length ? String(gpus[0].index) : '');
+    const free = gpus.find((gpu) => !busyGpuMap.has(gpu.index)) ?? gpus[0];
+    setGpuSelection(free ? [String(free.index)] : []);
     setPurpose('');
     setFormError(null);
     setPickedSlot(null);
@@ -330,7 +392,7 @@ export default function ApplicationsPage({
 
   const submit = async () => {
     setFormError(null);
-    if (!gpuIndex) {
+    if (gpuSelection.length === 0) {
       setFormError('请选择具体要使用的 GPU');
       return;
     }
@@ -363,26 +425,51 @@ export default function ApplicationsPage({
     }
 
     setSubmitting(true);
-    try {
-      const created = await api.createApplication({
-        serverId: serverId as number,
-        gpuIndex: Number(gpuIndex),
-        startAt: start.toISOString(),
-        endAt: end.toISOString(),
-        purpose: purpose.trim(),
-      });
-      if (created.status === 'approved') {
-        toast({ tone: 'ok', title: '申请已自动通过', message: '自动审核已通过，可在「我的 GPU」查看使用倒计时' });
-      } else {
-        toast({ tone: 'ok', title: '申请已提交', message: '等待管理员审核，可在「我的申请」中查看进度' });
+    const done: number[] = [];
+    let allApproved = true;
+    const failures: string[] = [];
+    // One application per GPU: each one keeps its own review/release lifecycle.
+    for (const index of gpuSelection) {
+      try {
+        const created = await api.createApplication({
+          serverId: serverId as number,
+          gpuIndex: Number(index),
+          startAt: start.toISOString(),
+          endAt: end.toISOString(),
+          purpose: purpose.trim(),
+        });
+        done.push(Number(index));
+        if (created.status !== 'approved') allApproved = false;
+      } catch (err) {
+        failures.push(`GPU ${index}：${(err as Error).message}`);
       }
-      setFormOpen(false);
-      await load();
-    } catch (err) {
-      setFormError((err as Error).message);
-    } finally {
-      setSubmitting(false);
     }
+    setSubmitting(false);
+
+    if (done.length === 0) {
+      setFormError(failures.join('；'));
+      return;
+    }
+
+    if (failures.length > 0) {
+      toast({
+        tone: 'err',
+        title: `已提交 ${done.length} 条，${failures.length} 条失败`,
+        message: failures.join('；'),
+      });
+    } else if (done.length === 1) {
+      toast(allApproved
+        ? { tone: 'ok', title: '申请已自动通过', message: '自动审核已通过，可在「我的 GPU」查看使用倒计时' }
+        : { tone: 'ok', title: '申请已提交', message: '等待管理员审核，可在「我的申请」中查看进度' });
+    } else {
+      toast({
+        tone: 'ok',
+        title: `已提交 ${done.length} 条申请`,
+        message: `GPU ${done.join('、')} · ${allApproved ? '已自动审核通过' : '等待管理员审核'}`,
+      });
+    }
+    setFormOpen(false);
+    await load();
   };
 
   const openAction = (app: GpuApplication, next: Action) => {
@@ -501,7 +588,9 @@ export default function ApplicationsPage({
           <h1>GPU 使用申请</h1>
           <p>
             {server ? `当前服务器：${server.name}（${server.ip}）。` : ''}
-            单次最长 {maxDays} 天；申请时间不可重叠。
+            单次最长 {maxDays} 天；{multiGpu ? '同一张显卡同一时间只能有一条有效申请' : '申请时间不可重叠'}。
+            {multiServer ? '不同服务器可同时申请与使用' : '同一时间只能在一台服务器上持有申请'}
+            {multiGpu ? '，同一服务器可同时申请多张 GPU。' : '，每台服务器同一时间仅保留一条申请。'}
             排期见「GPU 排期」，当前使用与倒计时见「我的 GPU」。
           </p>
         </div>
@@ -554,8 +643,11 @@ export default function ApplicationsPage({
                   ? `单次最长 ${eligibility.maxDays} 天，提交后由系统自动审核通过，可立即在「我的 GPU」查看倒计时。`
                   : `单次最长 ${eligibility.maxDays} 天，提交后等待管理员审核；审核通过后可在「我的 GPU」查看倒计时。`)
                 : eligibility.nextEligibleAt
-                  ? `可再次申请时间：${text(eligibility.nextEligibleAt)}`
-                  : '请等待当前申请审核或结束后再提交。'}
+                  ? `该服务器可再次申请时间：${text(eligibility.nextEligibleAt)}${
+                    multiServer ? '（其他服务器不受影响）' : ''}`
+                  : multiServer
+                    ? '请等待当前服务器上的申请审核或结束后再提交；其他服务器仍可申请。'
+                    : '请等待当前申请审核或结束后再提交。'}
             </p>
           </div>
           <div className="apply-hero-stats">
@@ -900,25 +992,74 @@ export default function ApplicationsPage({
               <section className="apply-section">
                 <div className="apply-section-head">
                   <b>选择显卡</b>
-                  <span>必须选择具体一张</span>
+                  <span>
+                    {multiGpu && gpuOptions.length > 1
+                      ? `可多选，当前已选 ${gpuSelection.length} 张`
+                      : '必须选择具体一张'}
+                  </span>
                 </div>
-                <Select
-                  value={gpuIndex}
-                  placeholder="请选择显卡"
-                  ariaLabel="选择显卡"
-                  options={(eligibility?.gpus ?? timeline?.gpus ?? []).map((g) => ({
-                    value: String(g.index),
-                    label: `GPU ${g.index}`,
-                    hint: g.name ?? '',
-                  }))}
-                  onChange={(value) => { setGpuIndex(value); setPickedSlot(null); }}
-                />
+                {multiGpu && gpuOptions.length > 1 ? (
+                  <div className="gpu-multi">
+                    {gpuOptions.map((g) => {
+                      const value = String(g.index);
+                      const picked = gpuSelection.includes(value);
+                      const busyUntil = busyGpuMap.get(g.index);
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          className={`gpu-chip ${picked ? 'active' : ''} ${busyUntil ? 'busy' : ''}`}
+                          aria-pressed={picked}
+                          aria-disabled={Boolean(busyUntil)}
+                          disabled={Boolean(busyUntil)}
+                          onClick={() => toggleGpu(value)}
+                        >
+                          <b>GPU {g.index}</b>
+                          <small>{g.name ?? '—'}</small>
+                          <i>{busyUntil
+                            ? `已有申请至 ${slotTime(busyUntil)}`
+                            : picked ? '已选' : '点击选择'}</i>
+                        </button>
+                      );
+                    })}
+                    <div className="gpu-multi-actions">
+                      <button type="button" className="btn sm ghost"
+                        onClick={() => {
+                          setPickedSlot(null);
+                          setGpuSelection(gpuOptions
+                            .filter((g) => !busyGpuMap.has(g.index))
+                            .map((g) => String(g.index))
+                            .sort((a, b) => Number(a) - Number(b)));
+                        }}>
+                        全选
+                      </button>
+                      <button type="button" className="btn sm ghost"
+                        onClick={() => { setPickedSlot(null); setGpuSelection([]); }}>
+                        清空
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <Select
+                    value={gpuIndex}
+                    placeholder="请选择显卡"
+                    ariaLabel="选择显卡"
+                    options={gpuOptions.map((g) => ({
+                      value: String(g.index),
+                      label: `GPU ${g.index}`,
+                      hint: g.name ?? '',
+                    }))}
+                    onChange={(value) => { setGpuSelection(value ? [value] : []); setPickedSlot(null); }}
+                  />
+                )}
               </section>
 
               <section className="apply-section">
                 <div className="apply-section-head">
                   <b>空闲时段</b>
-                  <span>未来 {slotDays} 天 · 点击自动填入</span>
+                  <span>
+                    {gpuSelection.length > 1 ? '所选显卡共同空闲 · ' : ''}未来 {slotDays} 天 · 点击自动填入
+                  </span>
                 </div>
                 <div className="slot-picker">
                   {slotsLoading && <span className="slot-hint">正在计算空闲时段…</span>}
@@ -927,7 +1068,9 @@ export default function ApplicationsPage({
                   )}
                   {!slotsLoading && !slotsError && slots.length === 0 && (
                     <span className="slot-hint">
-                      未来 {slotDays} 天内该显卡没有可用的整段空闲时间，请手动选择或更换显卡。
+                      {gpuSelection.length > 1
+                        ? `所选 ${gpuSelection.length} 张显卡在未来 ${slotDays} 天内没有共同的整段空闲时间，请减少选择或手动设置时间。`
+                        : `未来 ${slotDays} 天内该显卡没有可用的整段空闲时间，请手动选择或更换显卡。`}
                     </span>
                   )}
                   {!slotsLoading && slots.slice(0, 8).map((slot) => {
@@ -996,6 +1139,9 @@ export default function ApplicationsPage({
                     {durationDays > 0 ? (
                       <>
                         <b>申请时长约 {durationDays.toFixed(2)} 天</b>
+                        {gpuSelection.length > 1 && (
+                          <small>共 {gpuSelection.length} 张 GPU · 生成 {gpuSelection.length} 条申请</small>
+                        )}
                         {durationDays > maxDays
                           ? <small className="level-crit">超过单次上限 {maxDays} 天</small>
                           : <small>单次上限 {maxDays} 天</small>}
@@ -1019,7 +1165,9 @@ export default function ApplicationsPage({
             <div className="modal-foot">
               <button className="btn" onClick={() => setFormOpen(false)} disabled={submitting}>取消</button>
               <button className="btn primary" onClick={submit} disabled={submitting}>
-                {submitting ? '提交中…' : '提交申请'}
+                {submitting
+                  ? '提交中…'
+                  : gpuSelection.length > 1 ? `提交 ${gpuSelection.length} 条申请` : '提交申请'}
               </button>
             </div>
           </div>

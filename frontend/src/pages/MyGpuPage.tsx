@@ -8,7 +8,7 @@ import { can } from '../lib/access';
 import {
   formatPercent, levelOf, truncate,
 } from '../lib/format';
-import type { AuthStatus, GpuApplication, MyGpuOverview, Snapshot } from '../lib/types';
+import type { AuthStatus, GpuApplication, GpuDevice, MyGpuOverview, Snapshot } from '../lib/types';
 
 const STATUS_LABEL: Record<string, string> = {
   approved: '使用中',
@@ -74,20 +74,86 @@ export default function MyGpuPage({
     return () => window.clearInterval(timer);
   }, []);
 
-  const focus = data?.active ?? data?.upcoming ?? data?.pending ?? null;
-  const state = data?.active ? 'approved' : data?.upcoming ? 'upcoming' : data?.pending ? 'pending' : 'idle';
-  const live = useMemo(() => {
-    if (focus?.gpuIndex === null || focus?.gpuIndex === undefined) return undefined;
-    if (focus.serverId !== serverId) return undefined;
-    return snapshot?.gpu.gpus.find((g) => g.index === focus.gpuIndex);
-  }, [focus, snapshot, serverId]);
+  const activeList = useMemo(() => {
+    if (data?.activeList?.length) return data.activeList;
+    return data?.active ? [data.active] : [];
+  }, [data]);
+
+  const activeServerCount = useMemo(
+    () => new Set(activeList.map((app) => app.serverId)).size, [activeList]);
+
+  // Reservations on the server selected in the top bar - when several GPUs are in
+  // use there, the hero can show them one at a time.
+  const localActive = useMemo(() => {
+    const onServer = activeList.filter((app) => app.serverId === serverId);
+    return onServer.length ? onServer : activeList;
+  }, [activeList, serverId]);
+  const [focusId, setFocusId] = useState<number | null>(null);
+
+  // Prefer the reservation on the server currently selected in the top bar, so the
+  // hero always matches the rest of the page; other servers stay in the list below.
+  const focus = localActive.find((app) => app.id === focusId)
+    ?? localActive[0]
+    ?? data?.upcoming
+    ?? data?.pending
+    ?? null;
+  const state = activeList.length ? 'approved' : data?.upcoming ? 'upcoming' : data?.pending ? 'pending' : 'idle';
+
+  // Live GPU state of the *other* servers holding a reservation. Without this the
+  // page shows blank metrics until the user switches the global server selector.
+  const [liveByServer, setLiveByServer] = useState<Record<number, GpuDevice[] | null>>({});
+  const otherServerIds = useMemo(() => Array.from(new Set(
+    activeList
+      .map((app) => app.serverId)
+      .filter((id): id is number => typeof id === 'number' && id !== serverId),
+  )).sort((a, b) => a - b), [activeList, serverId]);
+  const otherKey = otherServerIds.join(',');
+
+  useEffect(() => {
+    if (!otherServerIds.length) {
+      setLiveByServer({});
+      return;
+    }
+    let disposed = false;
+    const poll = async () => {
+      const results = await Promise.allSettled(otherServerIds.map((id) => api.gpu(id)));
+      if (disposed) return;
+      const next: Record<number, GpuDevice[] | null> = {};
+      results.forEach((result, index) => {
+        next[otherServerIds[index]] = result.status === 'fulfilled' ? result.value.gpus : null;
+      });
+      setLiveByServer(next);
+    };
+    poll();
+    const timer = window.setInterval(poll, 5000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+    // otherKey is the stable identity of otherServerIds.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [otherKey]);
+
+  /** Resolves live metrics for any server, not only the selected one. */
+  const gpuOf = useCallback((sid: number | null, index: number | null | undefined) => {
+    if (sid === null || index === null || index === undefined) return undefined;
+    const gpus = sid === serverId ? snapshot?.gpu.gpus : liveByServer[sid];
+    return gpus?.find((g) => g.index === index);
+  }, [serverId, snapshot, liveByServer]);
+
+  const live = gpuOf(focus?.serverId ?? null, focus?.gpuIndex);
+  const liveReady = focus?.serverId === null || focus?.serverId === undefined
+    ? true
+    : focus.serverId === serverId
+      ? Boolean(snapshot)
+      : focus.serverId in liveByServer;
 
   const startMs = focus ? new Date(focus.startAt).getTime() : 0;
   const endMs = focus ? new Date(focus.endAt).getTime() : 0;
-  const progress = data?.active && endMs > startMs
+  const progress = activeList.length && endMs > startMs
     ? Math.max(0, Math.min(100, ((now - startMs) / (endMs - startMs)) * 100))
     : 0;
-  const countdownMs = data?.active ? endMs - now : data?.upcoming ? startMs - now : 0;
+  const countdownMs = activeList.length ? endMs - now : data?.upcoming ? startMs - now : 0;
 
   const submitAction = async () => {
     if (!target) return;
@@ -137,12 +203,17 @@ export default function MyGpuPage({
             <span className={`dot ${state === 'approved' ? 'ok' : state === 'pending' ? 'warn' : ''}`} />
             {STATUS_LABEL[state]}
             {focus && <span className="mygpu-appid">申请 #{focus.id}</span>}
+            {activeList.length > 1 && (
+              <span className="mygpu-appid">
+                同时使用 {activeServerCount} 台服务器 · {activeList.length} 张 GPU
+              </span>
+            )}
           </div>
           {focus ? (
             <div className="mygpu-countdown">
-              <span>{data?.active ? '剩余使用时间' : data?.upcoming ? '距离开始' : '审核状态'}</span>
+              <span>{activeList.length ? '剩余使用时间' : data?.upcoming ? '距离开始' : '审核状态'}</span>
               <b className="mono">
-                {data?.pending && !data?.active && !data?.upcoming
+                {data?.pending && !activeList.length && !data?.upcoming
                   ? '等待管理员处理'
                   : countdown(countdownMs)}
               </b>
@@ -162,7 +233,11 @@ export default function MyGpuPage({
                   : focus.serverId === null
                     ? '旧记录（未关联服务器） · '
                     : ''}
-                {live?.name ?? (focus.serverId === null ? '升级前的申请记录' : '未检测到显卡信息')}
+                {live?.name ?? (
+                  focus.serverId === null
+                    ? '升级前的申请记录'
+                    : liveReady ? '未检测到显卡信息' : '正在读取实时数据…'
+                )}
               </span>
               {focus.serverId !== null && focus.serverId !== serverId && (
                 <button className="btn sm" onClick={() => onSwitchServer?.(focus.serverId as number)}>
@@ -171,7 +246,31 @@ export default function MyGpuPage({
               )}
             </div>
 
-            {data?.active && (
+            {localActive.length > 1 && (
+              <div className="mygpu-gpu-tabs" role="tablist" aria-label="本服务器正在使用的 GPU">
+                {localActive.map((app) => {
+                  const gpu = gpuOf(app.serverId, app.gpuIndex);
+                  const selected = app.id === focus.id;
+                  return (
+                    <button
+                      key={app.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className={`mygpu-gpu-tab ${selected ? 'active' : ''}`}
+                      onClick={() => setFocusId(app.id)}
+                    >
+                      <b>GPU {app.gpuIndex ?? '—'}</b>
+                      <small className="mono">
+                        {formatPercent(gpu?.utilization ?? null)} · 剩余 {countdown(new Date(app.endAt).getTime() - now)}
+                      </small>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeList.length > 0 && (
               <div className="mygpu-progress">
                 <Bar value={progress} thin warn={80} crit={95} />
                 <div className="mygpu-progress-meta">
@@ -232,7 +331,7 @@ export default function MyGpuPage({
                   查看 GPU 任务
                 </button>
               )}
-              {data?.pending && !data?.active && !data?.upcoming ? (
+              {data?.pending && !activeList.length && !data?.upcoming ? (
                 <button className="btn danger" onClick={() => setTarget({ app: focus, action: 'withdraw' })}>
                   撤销申请
                 </button>
@@ -262,6 +361,59 @@ export default function MyGpuPage({
         )}
       </section>
 
+      {activeList.length > 1 && (
+        <Panel
+          title={`同时使用中的 GPU（${activeList.length}）`}
+          subtitle={[
+            auth.application.multiServer ?? true
+              ? '不同服务器可同时申请与使用'
+              : '同一时间只能在一台服务器上持有申请',
+            auth.application.multiGpuSameServer
+              ? '同一服务器可同时申请多张 GPU'
+              : '同一台服务器同一时间只保留一条申请',
+          ].join('；')}
+        >
+          <div className="mygpu-sessions">
+            {activeList.map((app) => {
+              const gpu = gpuOf(app.serverId, app.gpuIndex);
+              return (
+                <div key={app.id} className="mygpu-session-row">
+                  <span className="dot ok" />
+                  <div className="mygpu-session-main">
+                    <b>{app.serverName ?? '未关联服务器'} · GPU {app.gpuIndex ?? '—'}</b>
+                    <small className="mono">{timeText(app.startAt)} ~ {timeText(app.endAt)}</small>
+                  </div>
+                  <div className="mygpu-session-live mono">
+                    <span title="算力占用">算力 <b>{formatPercent(gpu?.utilization ?? null)}</b></span>
+                    <span title="显存占用">
+                      显存 <b>{gpu ? `${gpu.memory.used ?? '—'} / ${gpu.memory.total ?? '—'} MiB` : '—'}</b>
+                    </span>
+                    <span title="温度">
+                      温度 <b className={`level-${levelOf(gpu?.temperature ?? 0, 75, 88)}`}>
+                        {gpu?.temperature ?? '—'} °C
+                      </b>
+                    </span>
+                  </div>
+                  <span className="mono mygpu-session-left">
+                    剩余 {countdown(new Date(app.endAt).getTime() - now)}
+                  </span>
+                  <div className="row" style={{ gap: 6 }}>
+                    {app.serverId !== null && app.serverId !== serverId && (
+                      <button className="btn sm" onClick={() => onSwitchServer?.(app.serverId as number)}>
+                        切换
+                      </button>
+                    )}
+                    <button className="btn sm danger" onClick={() => setTarget({ app, action: 'release' })}>
+                      释放
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Panel>
+      )}
+
       <div className="grid cols-4">
         <Panel title="累计获批时长">
           <Stat value={stats ? `${stats.approvedHours}` : '—'} unit="小时" hint="所有已通过/已释放申请" />
@@ -276,7 +428,9 @@ export default function MyGpuPage({
           <Stat
             small
             value={stats?.nextEligibleAt ? timeText(stats.nextEligibleAt) : '现在可以申请'}
-            hint={stats?.pendingCount ? '有待审核申请' : '当前无待审核申请'}
+            hint={stats?.pendingCount
+              ? `${stats.pendingCount} 条待审核申请`
+              : '各服务器独立计算，空闲的服务器可立即申请'}
           />
         </Panel>
       </div>

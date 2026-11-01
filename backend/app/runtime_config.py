@@ -61,12 +61,6 @@ CATALOG: list[dict[str, Any]] = [
         "description": "关闭后，只有正在使用 GPU（申请已通过且在当前时段内）的用户才能查看服务器看板、GPU 看板、进程与终端等状态功能；内置管理员始终可查看。",
     },
     {
-        "key": "feature.host_terminal_enabled", "label": "启用宿主机终端", "group": "功能开关",
-        "type": "bool", "default": False, "min": None, "max": None,
-        "env": "SSM_HOST_TERMINAL", "scale": 1,
-        "description": "开启后拥有 terminal.host 权限的用户可打开宿主机 Shell（nsenter，等同服务器 root 登录，风险极高）。",
-    },
-    {
         "key": "feature.allow_process_control", "label": "允许终止进程", "group": "功能开关",
         "type": "bool", "default": True, "min": None, "max": None,
         "env": "SSM_ALLOW_PROCESS_CONTROL", "scale": 1,
@@ -101,6 +95,18 @@ CATALOG: list[dict[str, Any]] = [
         "type": "bool", "default": False, "min": None, "max": None,
         "env": None, "scale": 1,
         "description": "开启后新提交的 GPU 申请会自动审核通过，无需管理员处理；关闭后需人工审核。",
+    },
+    {
+        "key": "gpu.allow_multi_server", "label": "允许跨服务器同时申请", "group": "GPU 申请",
+        "type": "bool", "default": True, "min": None, "max": None,
+        "env": None, "scale": 1,
+        "description": "关闭后，同一用户在任意时刻只能在一台服务器上持有申请（待审核或使用中）；已有申请不会自动释放。",
+    },
+    {
+        "key": "gpu.allow_multi_gpu_same_server", "label": "允许同服务器申请多张 GPU", "group": "GPU 申请",
+        "type": "bool", "default": False, "min": None, "max": None,
+        "env": None, "scale": 1,
+        "description": "开启后，同一用户可在同一台服务器上同时申请多张不同的 GPU；关闭后每台服务器同一时间只保留一条申请。无论开关如何，同一张 GPU 上同一用户只能有一条未结束的申请。",
     },
     {
         "key": "ui.application_page_size", "label": "申请记录每页条数", "group": "界面",

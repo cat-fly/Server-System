@@ -2107,6 +2107,51 @@ textarea.text {
 .slot-hint { font-size: 11.5px; color: var(--text-mute); }
 .slot-hint.crit { color: var(--crit); }
 
+/* 同服务器多张 GPU：多选显卡 */
+.gpu-multi {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.gpu-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.gpu-chip b { font-size: 12.5px; font-weight: 650; }
+.gpu-chip small {
+  font-size: 10.5px;
+  color: var(--text-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gpu-chip i { font-size: 10px; font-style: normal; color: var(--text-mute); }
+.gpu-chip:hover { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
+.gpu-chip.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.gpu-chip.active i { color: var(--accent); }
+.gpu-chip.busy { opacity: 0.55; cursor: not-allowed; }
+.gpu-chip.busy:hover { border-color: var(--border); background: var(--bg-elevated); }
+.gpu-multi-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
 .modal.apply-modal { width: min(640px, 100%); }
 
 .apply-form { gap: 12px; }
@@ -2212,7 +2257,14 @@ textarea.text {
   transition: width 0.4s ease;
 }
 
-.schedule-panel { display: flex; flex-direction: column; min-height: 44vh; }
+.schedule-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 44vh;
+  /* Many GPUs: keep every timeline readable and scroll inside the panel
+     instead of squeezing the rows. */
+  max-height: min(82vh, 980px);
+}
 .schedule-panel .panel-head { flex: none; }
 .schedule-board { flex: 1; display: flex; min-height: 0; }
 .schedule-scroll { flex: 1; min-height: 0; overflow: auto; padding-right: 4px; }
@@ -2221,6 +2273,9 @@ textarea.text {
   flex-direction: column;
   gap: 8px;
   min-height: 33vh;
+  /* Never let the timeline collapse horizontally on narrow screens:
+     scroll instead of squeezing the day columns. */
+  min-width: 760px;
 }
 .schedule-head,
 .schedule-row {
@@ -2229,10 +2284,29 @@ textarea.text {
   gap: 14px;
   align-items: stretch;
 }
-.schedule-head { min-height: 72px; align-items: end; }
-.schedule-gpu-col { display: flex; flex-direction: column; justify-content: center; gap: 5px; min-width: 0; }
+.schedule-head {
+  min-height: 72px;
+  align-items: end;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--panel);
+  padding-bottom: 4px;
+}
+.schedule-gpu-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--panel);
+  box-shadow: 10px 0 14px -12px rgba(0, 0, 0, 0.9);
+}
 .schedule-head-title { font-size: 11px; color: var(--text-mute); letter-spacing: 0.4px; }
-.schedule-row { flex: 1 1 76px; min-height: 76px; }
+.schedule-row { flex: 1 1 88px; min-height: 88px; }
 .schedule-gpu-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .schedule-gpu-title b {
   font-size: 12.5px;
@@ -2469,15 +2543,15 @@ textarea.text {
 }
 
 /* ---------------------------- compact timeline (GPU 申请页) */
-.schedule-panel.compact-panel { min-height: 26vh; }
-.compact-panel .schedule-grid { min-height: 15vh; }
+.schedule-panel.compact-panel { min-height: 26vh; max-height: min(58vh, 620px); }
+.compact-panel .schedule-grid { min-height: 15vh; min-width: 700px; }
 .compact-panel .schedule-head,
 .compact-panel .schedule-row { grid-template-columns: 190px minmax(0, 1fr); gap: 12px; }
 .compact-panel .schedule-head { min-height: 58px; }
 .compact-panel .schedule-head .schedule-track { height: 58px; }
-.compact-panel .schedule-row { flex: 1 1 56px; min-height: 56px; }
-.compact-panel .schedule-track { min-height: 56px; }
-.compact-panel .schedule-bar { height: min(52px, calc(100% - 12px)); padding: 0 9px; }
+.compact-panel .schedule-row { flex: 1 1 62px; min-height: 62px; }
+.compact-panel .schedule-track { min-height: 62px; }
+.compact-panel .schedule-bar { height: min(54px, calc(100% - 12px)); padding: 0 9px; }
 .compact-panel .schedule-bar b { font-size: 11px; }
 .compact-panel .schedule-bar small { font-size: 9.5px; }
 .compact-panel .schedule-gpu-title b { font-size: 12px; }
@@ -2528,6 +2602,29 @@ textarea.text {
 .mygpu-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .mygpu-title h2 { margin: 0; font-size: 22px; font-weight: 650; }
 .mygpu-title span { color: var(--text-mute); font-size: 12.5px; }
+/* 同一服务器多张 GPU：在标题下切换当前查看的显卡 */
+.mygpu-gpu-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.mygpu-gpu-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.mygpu-gpu-tab b { font-size: 13px; font-weight: 600; }
+.mygpu-gpu-tab small { font-size: 10.5px; color: var(--text-mute); }
+.mygpu-gpu-tab:hover { border-color: var(--border-strong, var(--accent)); }
+.mygpu-gpu-tab.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.10);
+}
+.mygpu-gpu-tab.active small { color: var(--text-dim); }
 .mygpu-progress { display: flex; flex-direction: column; gap: 6px; }
 .mygpu-progress-meta {
   display: flex;
@@ -2559,6 +2656,39 @@ textarea.text {
 }
 .mygpu-live-item b { font-size: 16px; }
 .mygpu-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* 多服务器同时使用：每条占用一行 */
+.mygpu-sessions { display: flex; flex-direction: column; gap: 8px; }
+.mygpu-session-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+.mygpu-session-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.mygpu-session-main small { color: var(--text-mute); font-size: 11px; }
+.mygpu-session-live {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-mute);
+  white-space: nowrap;
+}
+.mygpu-session-live b { color: var(--text); font-weight: 600; margin-left: 3px; }
+@media (max-width: 1080px) {
+  .mygpu-session-live { display: none; }
+}
+.mygpu-session-left { color: var(--text-dim); font-size: 12px; white-space: nowrap; }
 .mygpu-empty {
   display: flex;
   flex-direction: column;

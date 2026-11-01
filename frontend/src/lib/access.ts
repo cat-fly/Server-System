@@ -28,7 +28,6 @@ export const PERMISSION_LABELS: Record<string, string> = {
   'gpu.task.stop': '停止 GPU 任务',
   'process.stop': '终止系统进程',
   'terminal.use': '使用 Web 终端',
-  'terminal.host': '使用宿主机终端',
   'application.create': '申请使用 GPU',
   'application.review': '审核 GPU 申请',
   'application.view.all': '查看全部 GPU 申请',

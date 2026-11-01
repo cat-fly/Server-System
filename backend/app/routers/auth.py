@@ -49,7 +49,6 @@ def session_payload(user: User | None) -> dict:
         "user": user.to_dict() if user else None,
         "permissions": perms,
         "terminalEnabled": runtime_config.get_bool("feature.terminal_enabled", True),
-        "hostTerminalEnabled": runtime_config.get_bool("feature.host_terminal_enabled", False),
         "processControlEnabled": runtime_config.get_bool("feature.allow_process_control", True),
         "shell": settings.shell,
         "hostRoot": settings.host_root,
@@ -61,6 +60,9 @@ def session_payload(user: User | None) -> dict:
             "enabled": runtime_config.get_bool("gpu.application_enabled", True),
             "maxDays": runtime_config.get_int("gpu.application_max_days", 7),
             "autoApprove": runtime_config.get_bool("gpu.application_auto_approve", False),
+            "multiServer": runtime_config.get_bool("gpu.allow_multi_server", True),
+            "multiGpuSameServer": runtime_config.get_bool(
+                "gpu.allow_multi_gpu_same_server", False),
             "pageSize": runtime_config.get_int("ui.application_page_size", 10),
             "notice": runtime_config.get_str("ui.gpu_application_notice", ""),
         },

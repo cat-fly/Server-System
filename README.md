@@ -65,7 +65,9 @@ GPU 分组下提供四个页面：**GPU 申请**（提交/记录/审核）、**�
 - **GPU 排期**：按显卡展示占用时间轴，支持 7/14/30/60 天窗口、单卡筛选、仅看我的；显示每张卡的空闲比例，点击色块查看申请详情
 - **GPU 管理**（需 `gpu.manage`）：逐卡控制**是否在 GPU 看板显示**与**是否允许用户申请**，两个开关独立生效；关闭显示后该卡从看板、实时图表与 GPU 任务列表隐藏，关闭申请后该卡从申请表单、空闲时段与排期可选显卡中移除，已有申请不受影响
 - **单次申请最长 N 天**（默认 7 天，可由管理员在配置管理中修改）
-- **只有当前申请到期后才能申请下一次**；同一用户的申请时间不可重叠
+- **并发申请规则（可在配置管理中调整）**：
+  - `gpu.allow_multi_server`（默认开启）：同一用户可在**不同服务器**上同时申请并使用 GPU；关闭后任意时刻只能在一台服务器上持有申请（待审核或使用中）
+  - `gpu.allow_multi_gpu_same_server`（默认关闭）：关闭时同一台服务器同一时间只保留一条申请；开启后同一用户可在同一台服务器上同时申请多张**不同**的 GPU。无论开关如何，**同一张 GPU 上同一用户只能有一条未结束的申请**（待审核或使用中），结束或释放后才能再次申请
 - 指定 GPU 的申请会与其它用户**已通过**的占用做冲突校验
 - 管理员审核：通过 / 驳回（可填写审核意见）；通过时再次校验冲突
 - **自动审核**：配置管理中的 `gpu.application_auto_approve` 开启后，新提交的申请立即自动通过（审核人显示「系统自动审核」），无需管理员处理；关闭后恢复为人工审核。申请页会同步提示当前审核方式
@@ -93,7 +95,7 @@ GPU 分组下提供四个页面：**GPU 申请**（提交/记录/审核）、**�
 | 普通用户 `user` | 全部看板模块、`gpu.view` + 全部 GPU 模块、`application.create` |
 | 管理员 `admin` | 全部权限（固定，不可裁剪） |
 
-页面权限：`dashboard.view`、`gpu.view`、`process.view`、`terminal.use`、`terminal.host`、`application.create`、`application.review`、`application.view.all`、`user.manage`、`role.manage`、`config.manage`
+页面权限：`dashboard.view`、`gpu.view`、`process.view`、`terminal.use`、`application.create`、`application.review`、`application.view.all`、`user.manage`、`role.manage`、`config.manage`
 
 看板模块权限：`dashboard.cpu`、`dashboard.memory`、`dashboard.disk`、`dashboard.network`、`dashboard.system`、`dashboard.processes`
 
@@ -116,7 +118,6 @@ GPU 模块权限：`gpu.detail`、`gpu.history`、`gpu.tasks`、`gpu.task.stop`�
 | `monitor.top_processes` | 30 | 快照携带的进程数量 |
 | `feature.terminal_enabled` | true | 是否允许打开 Web 终端 |
 | `feature.terminal_max_sessions` | 16 | 终端会话上限 |
-| `feature.host_terminal_enabled` | false | 是否允许打开宿主机终端（需 `terminal.host` 权限，等同 root 登录服务器） |
 | `feature.allow_process_control` | true | 是否允许终止进程 / GPU 任务 |
 | `feature.allow_view_without_gpu` | true | 是否允许未使用 GPU 时查看服务器状态；关闭后仅当前持有已通过 GPU 申请的用户可查看看板/GPU/进程/终端，内置管理员始终不受限 |
 | `auth.session_ttl_minutes` | 720 | JWT 有效期（分钟） |
@@ -124,6 +125,8 @@ GPU 模块权限：`gpu.detail`、`gpu.history`、`gpu.tasks`、`gpu.task.stop`�
 | `gpu.application_enabled` | true | 是否接受新的 GPU 申请 |
 | `gpu.application_max_days` | 7 | 单次申请最长天数 |
 | `gpu.application_auto_approve` | false | 开启后新提交的 GPU 申请自动审核通过，关闭则需管理员审核 |
+| `gpu.allow_multi_server` | true | 是否允许同一用户在不同服务器上同时持有申请；关闭后任意时刻只能有一台服务器上的申请 |
+| `gpu.allow_multi_gpu_same_server` | false | 是否允许同一用户在同一台服务器上同时申请多张 GPU（同一张卡仍不可时间重叠） |
 | `ui.application_page_size` | 10 | 申请记录默认每页条数（5-100） |
 | `ui.gpu_application_notice` | 见下方 | 点击申请时展示的 GPU 使用须知，留空则跳过 |
 
@@ -143,17 +146,12 @@ GPU 模块权限：`gpu.detail`、`gpu.history`、`gpu.tasks`、`gpu.task.stop`�
 - 查看角色、账号状态、权限清单、最后登录时间
 
 ### 8. Web 终端
-- 基于真实 PTY（`pty.openpty`），支持 `vim` / `top` 等全屏程序
-- 默认打开的是**容器内 Shell**：文件系统、已安装软件与网络均为容器视角
-- 多标签会话，窗口尺寸自动 `SIGWINCH` 同步，断线重连
+- 基于 SSH 直接登录「服务器管理」中当前选中的服务器，使用的是该服务器配置的账号
+- 多标签会话，窗口尺寸自动同步（`resize_pty`），断线重连
+- 会话在页面切换或刷新后保留 30 分钟，重新进入会自动附加并回放输出（滚动缓冲 512KB）；关闭标签页才会真正结束 shell
 - 需 `terminal.use` 权限，且 `feature.terminal_enabled` 开启
 
-**宿主机终端（可选，高风险）**
-- 点击终端工具栏的「宿主机终端」并在二次确认后，后端通过 `nsenter` 进入宿主机 PID/Mount/UTS/IPC/Network 命名空间，等同以 root 直接登录服务器：可 `systemctl`、`apt`、`docker`、改任意系统文件
-- 需要同时满足：配置管理中 `feature.host_terminal_enabled` 开启（默认关闭）+ 账号拥有 `terminal.host` 权限
-- 容器需 `pid: "host"` + `privileged` + `userns_mode: host`（compose 已配置）；Windows 本机开发模式不可用
-- 若仍报 `reassociate to namespaces failed: Operation not permitted`，说明容器没有真正拿到权限：执行 `docker compose up -d --force-recreate --build` 重建容器（改 `cap_add`/`privileged` 后必须重建，`restart` 无效），并确认使用的是 rootful Docker（`docker info` 不应显示 rootless）
-- 安全提示：拿到该权限即等于拿到宿主机 root，任何情况下都只应授予完全可信的管理员；不需要时保持配置关闭
+> 早期版本提供的「宿主机终端（nsenter 进入容器所在宿主机）」已在多服务器架构中移除：容器不再需要 `privileged` / `pid: host` / `userns_mode` 等特权配置，所有机器的管理统一通过 SSH 完成。
 
 ---
 
@@ -266,7 +264,6 @@ docker build -t server-system:2.0.0 .
 
 docker run -d --name server-system \
   --restart unless-stopped \
-  --pid host \
   -p 8000:8000 \
   -e SSM_ADMIN_PASSWORD='change-me-please' \
   -e SSM_HOST_ROOT=/host \
@@ -274,8 +271,6 @@ docker run -d --name server-system \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
   -v server-system-data:/data \
   -v /:/host:ro,rslave \
-  --privileged \
-  --userns=host \
   --gpus all \
   server-system:2.0.0
 ```
@@ -304,7 +299,6 @@ docker run -d --name server-system \
 | `SSM_HOST_ROOT` | 自动探测 `/host` | 宿主机根目录挂载点 |
 | `SSM_SHELL` | `/bin/bash` | 终端 Shell |
 | `SSM_TERMINAL_ENABLED` | `true` | 初始是否启用终端 |
-| `SSM_HOST_TERMINAL` | `false` | 初始是否启用宿主机终端（nsenter，等同 root 登录） |
 | `SSM_TERMINAL_MAX_SESSIONS` | `16` | 终端会话上限 |
 | `SSM_ALLOW_PROCESS_CONTROL` | `true` | 初始是否允许终止进程 |
 | `SSM_NVIDIA_SMI` | 自动查找 | `nvidia-smi` 路径 |
@@ -320,7 +314,7 @@ docker run -d --name server-system \
 | 数据 | 依赖 | 说明 |
 | --- | --- | --- |
 | CPU / 内存 / 负载 | 无需特殊配置 | `/proc/stat`、`/proc/meminfo`、`/proc/loadavg` 本身就是全机维度 |
-| 进程列表、终止进程 | `pid: "host"` | 共享宿主机 PID 命名空间，PID 才与宿主机一致 |
+| 进程列表、终止进程 | `pid: "host"`（仅旧版单机模式） | 共享宿主机 PID 命名空间后 PID 才与宿主机一致；多服务器模式下进程来自各服务器的 SSH 采集，无需该配置 |
 | 磁盘分区容量 | `-v /:/host:ro,rslave` | 解析 `/host/proc/mounts`，`rslave` 保证子挂载可见 |
 | 磁盘 IO | 无需特殊配置 | `/proc/diskstats` 不受命名空间隔离 |
 | 网卡流量 / 连接数 | `-v /:/host:ro` 或 `network_mode: host` | 优先解析 `/host/proc/net/*` |
@@ -503,7 +497,7 @@ ServerSystem/
 必须使用 `bind.propagation: rslave`。
 
 **终止 GPU 任务提示权限不足**
-需要 `pid: "host"` 且容器以 root 运行，且当前角色拥有 `gpu.task.stop`、配置中 `feature.allow_process_control` 为开启。
+由该服务器的 SSH 账号权限决定：需要当前角色拥有 `gpu.task.stop`、配置中 `feature.allow_process_control` 为开启，且 SSH 账号为 root 或具备免密 sudo。
 
 **无法提交 GPU 申请**
 依次检查：管理员是否开启 `gpu.application_enabled`、是否已有待审核申请、上次申请是否尚未到期、所选时段是否与已通过申请冲突。页面顶部会显示具体原因与「可再次申请时间」。

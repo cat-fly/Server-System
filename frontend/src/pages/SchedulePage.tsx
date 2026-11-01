@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IconGantt, IconRefresh } from '../components/Icons';
 import { Chip, Empty, KeyValue, Panel } from '../components/ui';
+import { Select } from '../components/Select';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { formatDuration, truncate } from '../lib/format';
@@ -213,17 +214,35 @@ export default function SchedulePage({
             </button>
           ))}
         </div>
-        <div className="seg">
-          <button className={gpuFilter === 'all' ? 'active' : ''} onClick={() => setGpuFilter('all')}>
-            全部显卡
-          </button>
-          {(timeline?.gpus ?? []).map((g) => (
-            <button key={g.index} className={gpuFilter === String(g.index) ? 'active' : ''}
-              onClick={() => setGpuFilter(String(g.index))}>
-              GPU {g.index}
+        {(timeline?.gpus?.length ?? 0) > 6 ? (
+          <Select
+            size="sm"
+            value={gpuFilter}
+            ariaLabel="按显卡筛选"
+            title="按显卡筛选"
+            options={[
+              { value: 'all', label: '全部显卡' },
+              ...(timeline?.gpus ?? []).map((g) => ({
+                value: String(g.index),
+                label: `GPU ${g.index}`,
+                hint: g.name ?? '',
+              })),
+            ]}
+            onChange={setGpuFilter}
+          />
+        ) : (
+          <div className="seg">
+            <button className={gpuFilter === 'all' ? 'active' : ''} onClick={() => setGpuFilter('all')}>
+              全部显卡
             </button>
-          ))}
-        </div>
+            {(timeline?.gpus ?? []).map((g) => (
+              <button key={g.index} className={gpuFilter === String(g.index) ? 'active' : ''}
+                onClick={() => setGpuFilter(String(g.index))}>
+                GPU {g.index}
+              </button>
+            ))}
+          </div>
+        )}
         <label className="check">
           <input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} />
           仅看我的
