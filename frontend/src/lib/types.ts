@@ -197,6 +197,8 @@ export interface GpuAdminItem extends GpuDevice {
 }
 
 export interface GpuAdminResponse {
+  serverId: number;
+  serverName: string;
   available: boolean;
   reason: string | null;
   driver: { driverVersion?: string | null; cudaVersion?: string; smiVersion?: string };
@@ -279,6 +281,45 @@ export interface Environment {
   processControlEnabled: boolean;
 }
 
+export interface ServerOption {
+  id: number;
+  name: string;
+  hostname: string;
+  ip: string;
+  enabled: boolean;
+  status: 'online' | 'offline' | 'error' | 'unknown';
+  gpuCount: number;
+}
+
+export interface ServerInfo {
+  id: number;
+  name: string;
+  hostname: string;
+  ip: string;
+  port: number;
+  username: string;
+  enabled: boolean;
+  status: 'online' | 'offline' | 'error' | 'unknown';
+  error: string | null;
+  lastSeenAt: string | null;
+  gpuCount: number;
+  hasPassword: boolean;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ServerTestResult {
+  ok: boolean;
+  error?: string;
+  hostname?: string;
+  uid?: number | null;
+  python?: string;
+  pythonVersion?: string;
+  nvidiaSmi?: string | null;
+  sudoNonInteractive?: boolean;
+  gpuCount?: number;
+}
+
 export interface Snapshot {
   ts: number;
   interval: number;
@@ -293,6 +334,7 @@ export interface Snapshot {
   processes: ProcessInfo[];
   processScan: ProcessScan;
   environment: Environment;
+  server?: { id: number; name: string; hostname: string; ip: string };
   error?: string;
 }
 
@@ -399,6 +441,8 @@ export interface GpuApplication {
   userId: number;
   userName: string | null;
   userAccount: string | null;
+  serverId: number | null;
+  serverName: string | null;
   gpuIndex: number | null;
   startAt: string;
   endAt: string;
@@ -419,6 +463,7 @@ export interface GpuSummary {
 }
 
 export interface Eligibility {
+  serverId: number;
   enabled: boolean;
   maxDays: number;
   pageSize: number;
@@ -438,6 +483,7 @@ export interface FreeSlot {
 }
 
 export interface FreeSlotResponse {
+  serverId: number;
   gpuIndex: number;
   from: string;
   to: string;
@@ -445,6 +491,7 @@ export interface FreeSlotResponse {
 }
 
 export interface ApplicationTimeline {
+  serverId: number;
   from: string;
   to: string;
   days: number;

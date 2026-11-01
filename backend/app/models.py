@@ -115,11 +115,53 @@ class User(Base):
         }
 
 
+class Server(Base):
+    """A managed machine reached over SSH."""
+
+    __tablename__ = "servers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    hostname: Mapped[str] = mapped_column(String(160), default="")
+    ip: Mapped[str] = mapped_column(String(160), index=True)
+    ssh_port: Mapped[int] = mapped_column(Integer, default=22)
+    username: Mapped[str] = mapped_column(String(64))
+    # Fernet token: the plaintext password is never stored or returned.
+    password_enc: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # online | offline | error | unknown
+    last_status: Mapped[str] = mapped_column(String(20), default="unknown")
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    def to_dict(self, gpu_count: int = 0) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "hostname": self.hostname,
+            "ip": self.ip,
+            "port": self.ssh_port,
+            "username": self.username,
+            "enabled": self.enabled,
+            "status": self.last_status,
+            "error": self.last_error,
+            "lastSeenAt": iso(self.last_seen_at),
+            "gpuCount": gpu_count,
+            "hasPassword": bool(self.password_enc),
+            "createdAt": iso(self.created_at),
+            "updatedAt": iso(self.updated_at),
+        }
+
+
 class GpuApplication(Base):
     __tablename__ = "gpu_applications"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    server_id: Mapped[int | None] = mapped_column(
+        ForeignKey("servers.id", ondelete="CASCADE"), nullable=True, index=True)
     # None means "any available GPU".
     gpu_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     start_at: Mapped[datetime] = mapped_column(DateTime, index=True)
@@ -139,6 +181,7 @@ class GpuApplication(Base):
 
     user: Mapped[User] = relationship(back_populates="applications", foreign_keys=[user_id])
     reviewer: Mapped[User | None] = relationship(foreign_keys=[reviewer_id])
+    server: Mapped[Server | None] = relationship(foreign_keys=[server_id])
 
     def effective_status(self) -> str:
         if self.status == "approved" and self.end_at < utcnow():
@@ -158,6 +201,8 @@ class GpuApplication(Base):
             "userId": self.user_id,
             "userName": self.user.name if self.user else None,
             "userAccount": self.user.account if self.user else None,
+            "serverId": self.server_id,
+            "serverName": self.server.name if self.server else None,
             "gpuIndex": self.gpu_index,
             "startAt": iso(self.start_at),
             "endAt": iso(self.end_at),
@@ -185,11 +230,13 @@ class Setting(Base):
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
-class GpuSetting(Base):
-    """Per-GPU presentation and application switches."""
+class ServerGpuSetting(Base):
+    """Per-server, per-GPU presentation and application switches."""
 
-    __tablename__ = "gpu_settings"
+    __tablename__ = "server_gpu_settings"
 
+    server_id: Mapped[int] = mapped_column(
+        ForeignKey("servers.id", ondelete="CASCADE"), primary_key=True)
     gpu_index: Mapped[int] = mapped_column(Integer, primary_key=True)
     visible: Mapped[bool] = mapped_column(Boolean, default=True)
     application_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -198,6 +245,7 @@ class GpuSetting(Base):
 
     def to_dict(self) -> dict:
         return {
+            "serverId": self.server_id,
             "gpuIndex": self.gpu_index,
             "visible": self.visible,
             "applicationEnabled": self.application_enabled,

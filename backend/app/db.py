@@ -55,7 +55,11 @@ def _migrate() -> None:
     if "gpu_applications" not in inspector.get_table_names():
         return
     columns = {column["name"] for column in inspector.get_columns("gpu_applications")}
-    additions = {"withdrawn_at": "TIMESTAMP", "released_at": "TIMESTAMP"}
+    additions = {
+        "withdrawn_at": "TIMESTAMP",
+        "released_at": "TIMESTAMP",
+        "server_id": "INTEGER",
+    }
     with engine.begin() as connection:
         for name, column_type in additions.items():
             if name not in columns:

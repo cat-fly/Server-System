@@ -8,7 +8,7 @@ import {
   formatBytes, formatDateTime, formatDuration, formatMiB, formatNumber, formatPercent,
   formatRate, levelOf, truncate,
 } from '../lib/format';
-import type { AuthStatus, Snapshot } from '../lib/types';
+import type { AuthStatus, ServerOption, Snapshot } from '../lib/types';
 
 const C = {
   cpu: '#38bdf8',
@@ -32,7 +32,13 @@ const BREAKDOWN_LABELS: Record<string, string> = {
   nice: '低优先级',
 };
 
-export default function DashboardPage({ metrics, auth }: { metrics: MetricsState; auth: AuthStatus }) {
+export default function DashboardPage({
+  metrics, auth, server,
+}: {
+  metrics: MetricsState;
+  auth: AuthStatus;
+  server?: ServerOption | null;
+}) {
   const { snapshot, history } = metrics;
 
   const series = useMemo(
@@ -52,6 +58,18 @@ export default function DashboardPage({ metrics, auth }: { metrics: MetricsState
   );
 
   if (!snapshot) {
+    if (metrics.error) {
+      return (
+        <div className="col" style={{ gap: 12 }}>
+          <div className="alert crit">
+            无法从服务器「{server?.name ?? '当前服务器'}」获取数据：{metrics.error}
+          </div>
+          <div>
+            <button className="btn" onClick={metrics.refresh}>重新采集</button>
+          </div>
+        </div>
+      );
+    }
     return <Empty>正在建立实时数据流…</Empty>;
   }
   if (snapshot.error) {
@@ -76,7 +94,7 @@ export default function DashboardPage({ metrics, auth }: { metrics: MetricsState
   }
 
   const { system, cpu, memory, disk, network } = snapshot;
-  const rootPartition = disk.partitions[0];
+  const rootPartition = disk.partitions.find((p) => p.mountpoint === '/') ?? disk.partitions[0];
   const memLevel = levelOf(memory.virtual.percent);
 
   return (
@@ -85,11 +103,19 @@ export default function DashboardPage({ metrics, auth }: { metrics: MetricsState
         <div>
           <h1>服务器看板</h1>
           <p>
+            {server ? `${server.name} · ${server.ip} · ` : ''}
             {system.platformDetail} · 采样间隔 {snapshot.interval?.toFixed(1)}s ·
             更新于 {new Date(snapshot.ts * 1000).toLocaleTimeString('zh-CN', { hour12: false })}
           </p>
         </div>
         <div className="flex1" />
+        {server && (
+          <Chip tone={server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}
+            title={`服务器状态：${server.status}`}>
+            <span className={`dot ${server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}`} />
+            {server.name}
+          </Chip>
+        )}
         {system.loadAverage && (
           <Chip tone={levelOf(system.loadAverage[0] / Math.max(1, system.cpuCoresLogical) * 100)}>
             负载 {system.loadAverage.join(' / ')}

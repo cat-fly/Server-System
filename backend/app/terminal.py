@@ -12,6 +12,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -196,9 +197,118 @@ class TerminalSession:
         }
 
 
+class RemoteTerminalSession:
+    """Interactive SSH shell on a managed server."""
+
+    def __init__(self, session_id: str, server, cols: int, rows: int,
+                 loop: asyncio.AbstractEventLoop) -> None:
+        from .ssh import ssh_pool
+
+        self.id = session_id
+        self.server_id = server.id
+        self.server_name = server.name
+        self.command = ["ssh", f"{server.username}@{server.ip}:{server.ssh_port}"]
+        self.cwd = "/"
+        self.cols = cols
+        self.rows = rows
+        self.created_at = time.time()
+        self.exit_code: int | None = None
+        self.queue: asyncio.Queue = asyncio.Queue(maxsize=_MAX_PENDING_CHUNKS)
+        self._loop = loop
+        self._closed = False
+        self.client, self.channel = ssh_pool.open_shell(server, cols, rows)
+        self._reader = threading.Thread(
+            target=self._read_loop, name=f"ssh-term-{session_id}", daemon=True)
+        self._reader.start()
+
+    def _read_loop(self) -> None:
+        try:
+            while not self._closed:
+                try:
+                    data = self.channel.recv(_READ_SIZE)
+                except socket.timeout:
+                    continue
+                except Exception:  # noqa: BLE001
+                    break
+                if not data:
+                    break
+                self._push(data)
+        finally:
+            self.exit_code = 0
+            self._emit_json({"type": "exit", "code": 0})
+            self._closed = True
+
+    def _emit_json(self, payload: dict) -> None:
+        self._push(("json", payload))
+
+    def _push(self, item) -> None:
+        def _do() -> None:
+            try:
+                self.queue.put_nowait(item)
+            except asyncio.QueueFull:
+                try:
+                    self.queue.get_nowait()
+                    self.queue.put_nowait(item)
+                except (asyncio.QueueEmpty, asyncio.QueueFull):
+                    pass
+
+        try:
+            self._loop.call_soon_threadsafe(_do)
+        except RuntimeError:
+            pass
+
+    def write(self, data: bytes) -> None:
+        if self._closed:
+            return
+        try:
+            self.channel.send(data)
+        except Exception:  # noqa: BLE001
+            self._closed = True
+
+    def resize(self, cols: int, rows: int) -> None:
+        self.cols, self.rows = cols, rows
+        try:
+            self.channel.resize_pty(width=cols, height=rows)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @property
+    def alive(self) -> bool:
+        return not self._closed and not self.channel.closed
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.channel.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self._push(("json", {"type": "exit", "code": self.exit_code, "reason": "closed"}))
+
+    def info(self) -> dict:
+        return {
+            "id": self.id,
+            "command": " ".join(self.command),
+            "cwd": self.cwd,
+            "cols": self.cols,
+            "rows": self.rows,
+            "createdAt": self.created_at,
+            "mode": "ssh",
+            "serverId": self.server_id,
+            "serverName": self.server_name,
+            "alive": self.alive,
+            "exitCode": self.exit_code,
+        }
+
+
 class TerminalManager:
     def __init__(self) -> None:
-        self._sessions: dict[str, TerminalSession] = {}
+        self._sessions: dict[str, TerminalSession | RemoteTerminalSession] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -251,7 +361,22 @@ class TerminalManager:
             self._sessions[session.id] = session
             return session
 
-    def get(self, session_id: str) -> TerminalSession | None:
+    def create_remote(self, server, loop: asyncio.AbstractEventLoop,
+                      cols: int = 80, rows: int = 24) -> RemoteTerminalSession:
+        from . import runtime_config
+
+        limit = runtime_config.get_int(
+            "feature.terminal_max_sessions", get_settings().terminal_max_sessions)
+        with self._lock:
+            self.reap()
+            if len(self._sessions) >= limit:
+                raise RuntimeError(f"terminal session limit reached ({limit})")
+            session = RemoteTerminalSession(
+                uuid.uuid4().hex[:12], server, cols, rows, loop)
+            self._sessions[session.id] = session
+            return session
+
+    def get(self, session_id: str) -> TerminalSession | RemoteTerminalSession | None:
         return self._sessions.get(session_id)
 
     def remove(self, session_id: str) -> None:

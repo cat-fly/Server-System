@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # code, name, group, description
 PERMISSIONS: list[tuple[str, str, str, str]] = [
+    ("server.manage", "管理服务器", "服务器", "添加、编辑、删除服务器并测试 SSH 连接"),
     ("dashboard.view", "查看服务器看板", "监控", "进入服务器看板页面"),
     ("dashboard.cpu", "看板：CPU 模块", "看板模块", "显示 CPU 使用率、核心频率、时间分布与趋势"),
     ("dashboard.memory", "看板：内存模块", "看板模块", "显示物理内存、交换分区与内存趋势"),

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { IconRefresh, IconSliders } from '../components/Icons';
+import { Select } from '../components/Select';
 import { Bar, Chip, Empty, Panel } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { formatMiB } from '../lib/format';
-import type { GpuAdminItem, GpuAdminResponse } from '../lib/types';
+import type { GpuAdminItem, GpuAdminResponse, ServerOption } from '../lib/types';
 
 type Field = 'visible' | 'applicationEnabled';
 
@@ -13,21 +14,32 @@ function timeText(value: string | null): string {
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
 
-export default function GpuAdminPage() {
+export default function GpuAdminPage({
+  serverId, servers = [], onSwitchServer,
+}: {
+  serverId: number | null;
+  servers?: ServerOption[];
+  onSwitchServer?: (id: number) => void;
+}) {
   const toast = useToast();
   const [data, setData] = useState<GpuAdminResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
+    if (!serverId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     try {
-      setData(await api.gpuAdmin());
+      setData(await api.gpuAdmin(serverId));
     } catch (err) {
       toast({ tone: 'err', title: '加载 GPU 列表失败', message: (err as Error).message });
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, serverId]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -40,7 +52,7 @@ export default function GpuAdminPage() {
     const next = !gpu[field];
     setSaving((prev) => ({ ...prev, [key]: true }));
     try {
-      const result = await api.updateGpuSetting(gpu.index, { [field]: next });
+      const result = await api.updateGpuSetting(gpu.index, { [field]: next }, serverId);
       setData((prev) => prev ? {
         ...prev,
         gpus: prev.gpus.map((row) => (row.index === gpu.index ? { ...row, ...result } : row)),
@@ -64,9 +76,27 @@ export default function GpuAdminPage() {
       <div className="page-head">
         <div>
           <h1>GPU 管理</h1>
-          <p>控制每张显卡是否在 GPU 看板显示，以及是否允许用户提交使用申请。</p>
+          <p>
+            控制每张显卡是否在 GPU 看板显示，以及是否允许用户提交使用申请。
+            {data?.serverName ? ` 当前服务器：${data.serverName}。` : ''}
+          </p>
         </div>
         <div className="flex1" />
+        {servers.length > 1 && (
+          <Select
+            value={String(serverId ?? '')}
+            size="sm"
+            title="切换服务器"
+            ariaLabel="切换服务器"
+            options={servers.map((s) => ({
+              value: String(s.id),
+              label: s.name,
+              hint: s.ip,
+              dot: s.status === 'online' ? 'ok' : s.status === 'error' ? 'crit' : '',
+            }))}
+            onChange={(value) => onSwitchServer?.(Number(value))}
+          />
+        )}
         <Chip tone="ok">看板显示 {visibleCount}/{gpus.length}</Chip>
         <Chip tone="info">可申请 {openCount}/{gpus.length}</Chip>
         <button className="btn" onClick={load}><IconRefresh /> 刷新</button>

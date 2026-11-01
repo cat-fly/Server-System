@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from .. import gpu_settings, runtime_config
 from ..db import get_db
-from ..gpu import gpu as nvidia
-from ..models import GpuApplication, User, iso, utcnow
+from ..models import GpuApplication, Server, User, iso, utcnow
+from ..remote_metrics import hub
 from ..security import (
     get_current_user, require_any, require_permission, user_permissions,
 )
@@ -44,7 +44,26 @@ def _overlap(a_start: datetime, a_end: datetime, b_start: datetime, b_end: datet
 
 def _base_query(db: Session):
     return db.query(GpuApplication).options(
-        joinedload(GpuApplication.user), joinedload(GpuApplication.reviewer))
+        joinedload(GpuApplication.user), joinedload(GpuApplication.reviewer),
+        joinedload(GpuApplication.server))
+
+
+def _server_devices(server_id: int) -> list[dict]:
+    try:
+        return hub.service(server_id).gpus()
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _require_server(db: Session, server_id: int | None) -> Server:
+    if server_id is None:
+        raise HTTPException(status_code=400, detail="请选择服务器")
+    server = db.get(Server, server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    if not server.enabled:
+        raise HTTPException(status_code=400, detail="该服务器已被停用")
+    return server
 
 
 def _user_conflict(db: Session, user_id: int, start_at: datetime, end_at: datetime,
@@ -63,10 +82,12 @@ def _user_conflict(db: Session, user_id: int, start_at: datetime, end_at: dateti
     return None
 
 
-def _gpu_conflict(db: Session, gpu_index: int, start_at: datetime, end_at: datetime,
+def _gpu_conflict(db: Session, server_id: int | None, gpu_index: int,
+                  start_at: datetime, end_at: datetime,
                   exclude_id: int | None = None) -> GpuApplication | None:
     query = _base_query(db).filter(
         GpuApplication.status == "approved",
+        GpuApplication.server_id == server_id,
         GpuApplication.gpu_index == gpu_index,
         GpuApplication.start_at < end_at,
         GpuApplication.end_at > start_at,
@@ -76,15 +97,17 @@ def _gpu_conflict(db: Session, gpu_index: int, start_at: datetime, end_at: datet
     return query.first()
 
 
-def _available_any_gpu(db: Session, start_at: datetime, end_at: datetime,
+def _available_any_gpu(db: Session, server_id: int | None,
+                       start_at: datetime, end_at: datetime,
                        exclude_id: int | None = None) -> bool:
     """True when at least one physical GPU is free for the whole interval."""
-    devices = nvidia.gpus()
+    devices = _server_devices(server_id) if server_id is not None else []
     if not devices:
         return True
     busy = set()
     query = _base_query(db).filter(
         GpuApplication.status == "approved",
+        GpuApplication.server_id == server_id,
         GpuApplication.gpu_index.isnot(None),
         GpuApplication.start_at < end_at,
         GpuApplication.end_at > start_at,
@@ -108,7 +131,7 @@ def _blocking_application(db: Session, user_id: int) -> GpuApplication | None:
     )
 
 
-def eligibility_payload(db: Session, user: User) -> dict:
+def eligibility_payload(db: Session, user: User, server_id: int) -> dict:
     enabled = runtime_config.get_bool("gpu.application_enabled", True)
     max_days = runtime_config.get_int("gpu.application_max_days", 7)
 
@@ -119,15 +142,15 @@ def eligibility_payload(db: Session, user: User) -> dict:
         .all()
     )
     blocking = _blocking_application(db, user.id)
-    all_devices = nvidia.gpus()
-    devices = gpu_settings.filter_application(all_devices)
+    all_devices = _server_devices(server_id)
+    devices = gpu_settings.filter_application(server_id, all_devices)
 
     can = enabled and bool(devices) and not pending and blocking is None
     if not enabled:
         reason = "管理员已关闭 GPU 申请"
     elif not devices:
-        reason = ("当前未检测到可用的 GPU" if not all_devices
-                  else "当前没有开放申请的 GPU")
+        reason = ("该服务器未检测到可用的 GPU" if not all_devices
+                  else "该服务器当前没有开放申请的 GPU")
     elif pending:
         reason = "你有一条待审核的申请，审核完成前无法再次申请"
     elif blocking is not None:
@@ -136,6 +159,7 @@ def eligibility_payload(db: Session, user: User) -> dict:
         reason = None
 
     return {
+        "serverId": server_id,
         "enabled": enabled,
         "maxDays": max_days,
         "autoApprove": runtime_config.get_bool("gpu.application_auto_approve", False),
@@ -169,7 +193,8 @@ def _validate_window(start_at: datetime, end_at: datetime) -> int:
 
 
 class ApplicationCreate(BaseModel):
-    # Every application must target one concrete GPU.
+    # Every application targets one concrete GPU on one server.
+    serverId: int
     gpuIndex: int
     startAt: str
     endAt: str
@@ -182,8 +207,10 @@ class ReviewPayload(BaseModel):
 
 
 @router.get("/eligibility")
-def eligibility(user: User = Depends(can_apply), db: Session = Depends(get_db)) -> dict:
-    return eligibility_payload(db, user)
+def eligibility(serverId: int = Query(...), user: User = Depends(can_apply),
+                db: Session = Depends(get_db)) -> dict:
+    _require_server(db, serverId)
+    return eligibility_payload(db, user, serverId)
 
 
 def _effective_end(row: GpuApplication) -> datetime:
@@ -246,6 +273,7 @@ def list_applications(scope: str = "mine", status: str | None = None,
                       page: int = 1,
                       pageSize: int | None = Query(None, alias="pageSize"),
                       limit: int | None = None,
+                      serverId: int | None = Query(None),
                       user: User = Depends(get_current_user),
                       db: Session = Depends(get_db)) -> dict:
     granted = user_permissions(user)
@@ -264,6 +292,8 @@ def list_applications(scope: str = "mine", status: str | None = None,
         query = query.filter(GpuApplication.status == "pending")
     if status:
         query = query.filter(GpuApplication.status == status)
+    if serverId is not None:
+        query = query.filter(GpuApplication.server_id == serverId)
 
     default_size = runtime_config.get_int("ui.application_page_size", 10)
     page_size = max(1, min(200, pageSize or limit or default_size))
@@ -286,11 +316,13 @@ def list_applications(scope: str = "mine", status: str | None = None,
 
 
 @router.get("/timeline")
-def timeline(days: int = 14, user: User = Depends(get_current_user),
+def timeline(serverId: int = Query(...), days: int = 14,
+             user: User = Depends(get_current_user),
              db: Session = Depends(get_db)) -> dict:
     granted = user_permissions(user)
     if not ({"application.create", "application.view.all", "application.review"} & granted):
         raise HTTPException(status_code=403, detail="缺少 GPU 申请相关权限")
+    _require_server(db, serverId)
 
     days = max(1, min(90, days))
     # Start at local midnight so the timeline shows the current day in context
@@ -301,27 +333,30 @@ def timeline(days: int = 14, user: User = Depends(get_current_user),
     until = start + timedelta(days=days)
     rows = (
         _base_query(db)
-        .filter(GpuApplication.status.in_(ACTIVE_STATUSES),
+        .filter(GpuApplication.server_id == serverId,
+                GpuApplication.status.in_(ACTIVE_STATUSES),
                 GpuApplication.start_at < until,
                 GpuApplication.end_at > start)
         .order_by(GpuApplication.start_at)
         .all()
     )
-    devices = nvidia.gpus()
+    devices = _server_devices(serverId)
     return {
+        "serverId": serverId,
         "from": iso(start),
         "to": iso(until),
         "days": days,
         "gpus": [
             {"index": d["index"], "name": d.get("name"), "uuid": d.get("uuid")}
-            for d in gpu_settings.filter_application(devices)
+            for d in gpu_settings.filter_application(serverId, devices)
         ],
         "applications": [row.to_dict() for row in rows],
     }
 
 
 @router.get("/free-slots")
-def free_slots(gpuIndex: int = Query(..., ge=0), days: int = Query(14, ge=1, le=60),
+def free_slots(serverId: int = Query(...), gpuIndex: int = Query(..., ge=0),
+               days: int = Query(14, ge=1, le=60),
                minMinutes: int = Query(30, ge=5, le=1440),
                user: User = Depends(get_current_user),
                db: Session = Depends(get_db)) -> dict:
@@ -329,11 +364,12 @@ def free_slots(gpuIndex: int = Query(..., ge=0), days: int = Query(14, ge=1, le=
     granted = user_permissions(user)
     if not ({"application.create", "application.view.all", "application.review"} & granted):
         raise HTTPException(status_code=403, detail="缺少 GPU 申请相关权限")
+    _require_server(db, serverId)
 
-    devices = nvidia.gpus()
+    devices = _server_devices(serverId)
     if gpuIndex not in {d["index"] for d in devices}:
         raise HTTPException(status_code=400, detail=f"GPU {gpuIndex} 不存在，请选择具体显卡")
-    if not gpu_settings.application_enabled(gpuIndex):
+    if not gpu_settings.application_enabled(serverId, gpuIndex):
         raise HTTPException(status_code=400, detail=f"GPU {gpuIndex} 当前未开放申请")
 
     now = utcnow()
@@ -343,7 +379,8 @@ def free_slots(gpuIndex: int = Query(..., ge=0), days: int = Query(14, ge=1, le=
     until = start + timedelta(days=days)
     rows = (
         _base_query(db)
-        .filter(GpuApplication.status.in_(ACTIVE_STATUSES),
+        .filter(GpuApplication.server_id == serverId,
+                GpuApplication.status.in_(ACTIVE_STATUSES),
                 GpuApplication.gpu_index == gpuIndex,
                 GpuApplication.start_at < until,
                 GpuApplication.end_at > start)
@@ -370,6 +407,7 @@ def free_slots(gpuIndex: int = Query(..., ge=0), days: int = Query(14, ge=1, le=
         add_gap(cursor, until)
 
     return {
+        "serverId": serverId,
         "gpuIndex": gpuIndex,
         "from": iso(start),
         "to": iso(until),
@@ -393,13 +431,15 @@ def create_application(payload: ApplicationCreate, user: User = Depends(can_appl
     if len(purpose) > 500:
         raise HTTPException(status_code=400, detail="申请用途过长（最多 500 个字符）")
 
+    server_id = payload.serverId
+    _require_server(db, server_id)
     gpu_index = payload.gpuIndex
-    devices = nvidia.gpus()
+    devices = _server_devices(server_id)
     if not devices:
-        raise HTTPException(status_code=400, detail="当前未检测到可用的 GPU，无法提交申请")
+        raise HTTPException(status_code=400, detail="该服务器未检测到可用的 GPU，无法提交申请")
     if gpu_index not in {d["index"] for d in devices}:
         raise HTTPException(status_code=400, detail=f"GPU {gpu_index} 不存在，请选择具体显卡")
-    if not gpu_settings.application_enabled(gpu_index):
+    if not gpu_settings.application_enabled(server_id, gpu_index):
         raise HTTPException(status_code=400, detail=f"GPU {gpu_index} 当前未开放申请")
 
     pending = (
@@ -424,7 +464,7 @@ def create_application(payload: ApplicationCreate, user: User = Depends(can_appl
             detail=f"与已有申请时间重叠（{iso(conflict.start_at)} ~ {iso(conflict.end_at)}）",
         )
 
-    gpu_conflict = _gpu_conflict(db, gpu_index, start_at, end_at)
+    gpu_conflict = _gpu_conflict(db, server_id, gpu_index, start_at, end_at)
     if gpu_conflict is not None:
         raise HTTPException(
             status_code=409,
@@ -433,7 +473,7 @@ def create_application(payload: ApplicationCreate, user: User = Depends(can_appl
 
     auto_approve = runtime_config.get_bool("gpu.application_auto_approve", False)
     app_row = GpuApplication(
-        user_id=user.id, gpu_index=gpu_index,
+        user_id=user.id, server_id=server_id, gpu_index=gpu_index,
         start_at=start_at, end_at=end_at, purpose=purpose,
         status="approved" if auto_approve else "pending",
         reviewed_at=utcnow() if auto_approve else None,
@@ -526,13 +566,15 @@ def review_application(application_id: int, payload: ReviewPayload,
                 detail=f"该用户已有时间重叠的申请（ID {conflict.id}），无法通过",
             )
         if row.gpu_index is not None:
-            gpu_conflict = _gpu_conflict(db, row.gpu_index, row.start_at, row.end_at, exclude_id=row.id)
+            gpu_conflict = _gpu_conflict(db, row.server_id, row.gpu_index,
+                                         row.start_at, row.end_at, exclude_id=row.id)
             if gpu_conflict is not None:
                 raise HTTPException(
                     status_code=409,
                     detail=f"GPU {row.gpu_index} 在该时段已被占用，无法通过",
                 )
-        elif not _available_any_gpu(db, row.start_at, row.end_at, exclude_id=row.id):
+        elif not _available_any_gpu(db, row.server_id, row.start_at, row.end_at,
+                                    exclude_id=row.id):
             raise HTTPException(status_code=409, detail="该时段所有 GPU 都已被占用，无法通过")
         row.status = "approved"
     else:

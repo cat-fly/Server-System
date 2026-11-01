@@ -1,23 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { IconRefresh, IconSearch, IconStop } from '../components/Icons';
 import { Bar, Chip, Empty, Panel, Stat } from '../components/ui';
+import { Select } from '../components/Select';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { can } from '../lib/access';
 import {
   formatBytes, formatClock, formatDuration, formatNumber, levelOf, truncate,
 } from '../lib/format';
-import type { AuthStatus, ProcessInfo, Snapshot } from '../lib/types';
+import type { AuthStatus, ProcessInfo, ServerOption, Snapshot } from '../lib/types';
 
 type SortKey = 'cpu' | 'memory';
 
 export default function ProcessesPage({
   snapshot,
   auth,
+  serverId,
+  server,
 }: {
   snapshot: Snapshot | null;
   auth: AuthStatus;
+  serverId: number | null;
+  server?: ServerOption | null;
 }) {
   const toast = useToast();
   const [rows, setRows] = useState<ProcessInfo[]>([]);
@@ -37,22 +42,33 @@ export default function ProcessesPage({
   const [includeChildren, setIncludeChildren] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const lastError = useRef<string | null>(null);
 
   const load = useCallback(async () => {
+    if (!serverId) {
+      setLoading(false);
+      return;
+    }
     try {
-      const data = await api.processes(sort, limit);
+      const data = await api.processes(sort, limit, serverId);
       setRows(data.processes);
       setByStatus(data.byStatus);
       setTotal(data.total);
       setDetails(data.details);
       setScanSeconds(data.scanSeconds);
       setScannedAt(data.scannedAt);
+      lastError.current = null;
     } catch (err) {
-      toast({ tone: 'err', title: '获取进程列表失败', message: (err as Error).message });
+      const message = (err as Error).message;
+      // Auto refresh would otherwise repeat the same toast every few seconds.
+      if (lastError.current !== message) {
+        lastError.current = message;
+        toast({ tone: 'err', title: '获取进程列表失败', message });
+      }
     } finally {
       setLoading(false);
     }
-  }, [sort, limit, toast]);
+  }, [sort, limit, toast, serverId]);
 
   const scanInterval = Math.max(2000, (snapshot?.environment.processInterval ?? 5) * 1000);
   useEffect(() => {
@@ -75,7 +91,8 @@ export default function ProcessesPage({
     setBusy(true);
     setDialogError(null);
     try {
-      const result = await api.killProcess(target.pid, { force: mode === 'kill', tree: includeChildren });
+      const result = await api.killProcess(
+        target.pid, { force: mode === 'kill', tree: includeChildren }, serverId);
       toast({
         tone: 'ok',
         title: `已发送 ${result.signal ?? 'TERM'} → PID ${target.pid}`,
@@ -100,12 +117,20 @@ export default function ProcessesPage({
         <div>
           <h1>进程管理</h1>
           <p>
+            {server ? `${server.name} · ${server.ip} · ` : ''}
             共 {formatNumber(total)} 个进程 · 每 {(scanInterval / 1000).toFixed(0)}s 全量扫描
             {scanSeconds > 0 && ` · 单次耗时 ${(scanSeconds * 1000).toFixed(0)} ms`}
             {scannedAt && ` · 上次 ${formatClock(scannedAt)}`}
           </p>
         </div>
         <div className="flex1" />
+        {server && (
+          <Chip tone={server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}
+            title={`服务器状态：${server.status}`}>
+            <span className={`dot ${server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}`} />
+            {server.name}
+          </Chip>
+        )}
         <label className="check">
           <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
           自动刷新
@@ -181,10 +206,13 @@ export default function ProcessesPage({
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
-            <select className="text" style={{ padding: '5px 9px' }} value={limit}
-              onChange={(e) => setLimit(Number(e.target.value))}>
-              {[30, 100, 300, 500].map((n) => <option key={n} value={n}>Top {n}</option>)}
-            </select>
+            <Select
+              size="sm"
+              value={String(limit)}
+              ariaLabel="进程数量"
+              options={[30, 100, 300, 500].map((n) => ({ value: String(n), label: `Top ${n}` }))}
+              onChange={(value) => setLimit(Number(value))}
+            />
             <div className="seg">
               <button className={sort === 'cpu' ? 'active' : ''} onClick={() => setSort('cpu')}>按 CPU</button>
               <button className={sort === 'memory' ? 'active' : ''} onClick={() => setSort('memory')}>按内存</button>

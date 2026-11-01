@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { IconKey, IconPlus, IconRefresh, IconSearch, IconUser } from '../components/Icons';
 import { PasswordInput } from '../components/PasswordInput';
+import { Select } from '../components/Select';
 import { Chip, Empty, Panel } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
@@ -333,13 +334,17 @@ export default function UsersPage({ auth }: { auth: AuthStatus }) {
               <div className="form-grid">
                 <label className="field">
                   <span>角色</span>
-                  <select className="text" value={form.roleId}
+                  <Select
+                    value={String(form.roleId)}
                     disabled={form.id === auth.user?.id}
-                    onChange={(e) => setForm({ ...form, roleId: Number(e.target.value) })}>
-                    {roles.map((role) => (
-                      <option key={role.id} value={role.id}>{role.name}（{role.code}）</option>
-                    ))}
-                  </select>
+                    ariaLabel="角色"
+                    options={roles.map((role) => ({
+                      value: String(role.id),
+                      label: role.name,
+                      hint: role.code,
+                    }))}
+                    onChange={(value) => setForm({ ...form, roleId: Number(value) })}
+                  />
                 </label>
                 {form.id === null ? (
                   <div className="field">

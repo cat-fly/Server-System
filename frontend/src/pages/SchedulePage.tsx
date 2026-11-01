@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IconGantt, IconRefresh } from '../components/Icons';
-import { Empty, KeyValue, Panel } from '../components/ui';
+import { Chip, Empty, KeyValue, Panel } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { formatDuration, truncate } from '../lib/format';
-import type { ApplicationTimeline, AuthStatus, GpuApplication } from '../lib/types';
+import type { ApplicationTimeline, AuthStatus, GpuApplication, ServerOption } from '../lib/types';
 
 const STATUS: Record<string, { label: string; tone: 'ok' | 'warn' | 'crit' | 'info' | '' }> = {
   pending: { label: '待审核', tone: 'warn' },
@@ -40,7 +40,9 @@ function overlapSeconds(app: GpuApplication, from: number, to: number): number {
   return Math.max(0, (end - start) / 1000);
 }
 
-export default function SchedulePage({ auth }: { auth: AuthStatus }) {
+export default function SchedulePage({
+  auth, serverId, server,
+}: { auth: AuthStatus; serverId: number | null; server?: ServerOption | null }) {
   const toast = useToast();
   const [days, setDays] = useState(14);
   const [gpuFilter, setGpuFilter] = useState<string>('all');
@@ -48,22 +50,35 @@ export default function SchedulePage({ auth }: { auth: AuthStatus }) {
   const [timeline, setTimeline] = useState<ApplicationTimeline | null>(null);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<GpuApplication | null>(null);
+  const lastError = useRef<string | null>(null);
 
   const load = useCallback(async () => {
+    if (!serverId) return;
     try {
-      setTimeline(await api.timeline(days));
+      setTimeline(await api.timeline(days, serverId));
+      lastError.current = null;
     } catch (err) {
-      toast({ tone: 'err', title: '加载 GPU 排期失败', message: (err as Error).message });
+      const message = (err as Error).message;
+      if (lastError.current !== message) {
+        lastError.current = message;
+        toast({ tone: 'err', title: '加载 GPU 排期失败', message });
+      }
     } finally {
       setLoading(false);
     }
-  }, [days, toast]);
+  }, [days, toast, serverId]);
 
   useEffect(() => {
     load();
     const timer = window.setInterval(load, 30000);
     return () => window.clearInterval(timer);
   }, [load]);
+
+  // GPU numbering is per server, so a GPU filter would not carry over.
+  useEffect(() => {
+    setGpuFilter('all');
+    setTimeline(null);
+  }, [serverId]);
 
   const geometry = useMemo(() => {
     if (!timeline) return null;
@@ -178,9 +193,19 @@ export default function SchedulePage({ auth }: { auth: AuthStatus }) {
       <div className="page-head">
         <div>
           <h1>GPU 排期</h1>
-          <p>查看每张显卡的占用时间轴，避开他人已通过的时段再提交申请。</p>
+          <p>
+            {server ? `当前服务器：${server.name}（${server.ip}）。` : ''}
+            查看每张显卡的占用时间轴，避开他人已通过的时段再提交申请。
+          </p>
         </div>
         <div className="flex1" />
+        {server && (
+          <Chip tone={server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}
+            title={`服务器状态：${server.status}`}>
+            <span className={`dot ${server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}`} />
+            {server.name}
+          </Chip>
+        )}
         <div className="seg">
           {[7, 14, 30, 60].map((d) => (
             <button key={d} className={days === d ? 'active' : ''} onClick={() => setDays(d)}>

@@ -69,15 +69,17 @@ services:
     privileged: true
     userns_mode: "host"
 
-    # ---- GPU ----
-    # 需要宿主机安装 nvidia-container-toolkit。
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    # ---- GPU（可选）----
+    # 多服务器模式下，GPU 由「服务器管理」中配置的远程服务器通过 SSH 采集，
+    # 本容器不需要访问 GPU。仅当你希望容器直连本机 GPU（旧版单机模式）时，
+    # 才取消下面注释，并在宿主机安装 nvidia-container-toolkit。
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
     # 等价的简写（compose v2.20+）：
     # gpus: all
 

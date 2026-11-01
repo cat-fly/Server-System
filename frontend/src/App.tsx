@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ComponentType } from 'react';
 import { ToastProvider } from './components/Toast';
+import { Select } from './components/Select';
 import {
   IconCalendar, IconChevronLeft, IconChevronRight, IconDashboard, IconGantt, IconGpu,
-  IconLogout, IconProcess, IconRocket, IconSettings, IconShield, IconSliders, IconTerminal,
-  IconUser, IconUsers,
+  IconLogout, IconProcess, IconRocket, IconServer, IconSettings, IconShield, IconSliders,
+  IconTerminal, IconUser, IconUsers,
 } from './components/Icons';
 import { api } from './lib/api';
 import { can, canAny } from './lib/access';
 import { formatDuration } from './lib/format';
-import type { AuthStatus } from './lib/types';
+import type { AuthStatus, ServerOption } from './lib/types';
 import { useMetrics } from './hooks/useMetrics';
 import DashboardPage from './pages/DashboardPage';
 import GpuPage from './pages/GpuPage';
@@ -24,11 +25,12 @@ import ProfilePage from './pages/ProfilePage';
 import MyGpuPage from './pages/MyGpuPage';
 import SchedulePage from './pages/SchedulePage';
 import GpuAdminPage from './pages/GpuAdminPage';
+import ServersPage from './pages/ServersPage';
 
 export type Route =
   | 'dashboard' | 'gpu' | 'processes' | 'terminal'
   | 'applications' | 'my-gpu' | 'schedule' | 'gpu-admin'
-  | 'users' | 'roles' | 'config' | 'profile';
+  | 'servers' | 'users' | 'roles' | 'config' | 'profile';
 
 interface NavItem {
   id: Route;
@@ -56,6 +58,7 @@ const NAV: NavItem[] = [
     perms: ['application.create', 'application.review', 'application.view.all'],
   },
   { id: 'gpu-admin', label: 'GPU 管理', icon: IconSliders, section: 'GPU', perms: ['gpu.manage'] },
+  { id: 'servers', label: '服务器管理', icon: IconServer, section: '系统', perms: ['server.manage'] },
   { id: 'users', label: '用户管理', icon: IconUsers, section: '系统', perms: ['user.manage'] },
   { id: 'roles', label: '角色权限', icon: IconShield, section: '系统', perms: ['role.manage'] },
   { id: 'config', label: '配置管理', icon: IconSettings, section: '系统', perms: ['config.manage'] },
@@ -97,8 +100,45 @@ function Shell() {
   }, []);
   const authenticated = !!auth?.authenticated;
   const serverViewAllowed = !auth?.serverView?.restricted || (auth?.serverView?.allowed ?? true);
+  const [servers, setServers] = useState<ServerOption[]>([]);
+  const [serversLoaded, setServersLoaded] = useState(false);
+  const [serverId, setServerId] = useState<number | null>(() => {
+    const raw = window.localStorage.getItem('ssm.server');
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) ? parsed : null;
+  });
+
+  const reloadServers = useCallback(() => {
+    api.serverOptions()
+      .then((data) => {
+        setServers(data.servers);
+        setServersLoaded(true);
+      })
+      .catch(() => setServersLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    reloadServers();
+    const timer = window.setInterval(reloadServers, 30000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, reloadServers]);
+
+  const activeServer = useMemo(() => {
+    const chosen = servers.find((item) => item.id === serverId);
+    return chosen ?? servers.find((item) => item.enabled) ?? servers[0] ?? null;
+  }, [servers, serverId]);
+  const activeServerId = activeServer?.id ?? null;
+
+  const selectServer = useCallback((id: number) => {
+    setServerId(id);
+    window.localStorage.setItem('ssm.server', String(id));
+  }, []);
+
   const metrics = useMetrics(
-    authenticated && serverViewAllowed && (can(auth, 'dashboard.view') || can(auth, 'gpu.view')),
+    authenticated && serverViewAllowed && activeServerId !== null
+      && (can(auth, 'dashboard.view') || can(auth, 'gpu.view')),
+    activeServerId,
   );
 
   const reloadAuth = useCallback(() => {
@@ -169,6 +209,24 @@ function Shell() {
           </div>
         </div>
 
+        {servers.length > 0 && (
+          <Select
+            className="server-switch"
+            variant="pill"
+            icon={<IconServer size={15} />}
+            value={String(activeServerId ?? '')}
+            title="切换查看的服务器"
+            ariaLabel="切换服务器"
+            options={servers.map((item) => ({
+              value: String(item.id),
+              label: item.name,
+              hint: `${item.ip}${item.gpuCount > 0 ? ` · GPU×${item.gpuCount}` : ''}${item.enabled ? '' : ' · 已停用'}`,
+              dot: item.status === 'online' ? 'ok' : item.status === 'error' ? 'crit' : '',
+            }))}
+            onChange={(value) => selectServer(Number(value))}
+          />
+        )}
+
         {snapshot && (
           <div className="hostchip">
             <b>{snapshot.system.hostname}</b>
@@ -179,7 +237,7 @@ function Shell() {
 
         <div className="topbar-spacer" />
 
-        {snapshot && !snapshot.environment.hostRoot && (
+        {snapshot && !activeServerId && !snapshot.environment.hostRoot && (
           <span className="chip" title="容器未挂载 /host，磁盘与温度读数来自容器自身">
             容器视图
           </span>
@@ -252,16 +310,47 @@ function Shell() {
             当前未在使用 GPU，服务器看板、GPU 看板、进程与终端暂不可见。申请并开始使用 GPU 后会自动开放。
           </div>
         )}
+        {serversLoaded && servers.length === 0 && (
+          <div className="alert warn" style={{ marginBottom: 14 }}>
+            尚未配置任何服务器。
+            {can(auth, 'server.manage')
+              ? '请先在「服务器管理」中添加服务器（hostname、IP、SSH 账号与密码）。'
+              : '请联系管理员在「服务器管理」中添加服务器。'}
+          </div>
+        )}
+        {activeServerId !== null && metrics.error && !metrics.snapshot
+          && route !== 'dashboard' && route !== 'gpu' && (
+          <div className="alert crit" style={{ marginBottom: 14 }}>
+            无法从服务器「{activeServer?.name}」获取数据：{metrics.error}
+            {can(auth, 'server.manage') ? ' 请到「服务器管理」检查 SSH 连接。' : ''}
+          </div>
+        )}
         {allowed.some((item) => item.id === route) && (
           <>
-            {route === 'dashboard' && <DashboardPage metrics={metrics} auth={auth} />}
-            {route === 'gpu' && <GpuPage metrics={metrics} auth={auth} />}
-            {route === 'processes' && <ProcessesPage snapshot={snapshot} auth={auth} />}
-            {route === 'terminal' && <TerminalPage auth={auth} />}
-            {route === 'applications' && <ApplicationsPage auth={auth} />}
-            {route === 'my-gpu' && <MyGpuPage auth={auth} snapshot={snapshot} />}
-            {route === 'schedule' && <SchedulePage auth={auth} />}
-            {route === 'gpu-admin' && <GpuAdminPage />}
+            {route === 'dashboard' && (
+              <DashboardPage metrics={metrics} auth={auth} server={activeServer} />)}
+            {route === 'gpu' && (
+              <GpuPage metrics={metrics} auth={auth} serverId={activeServerId} server={activeServer} />)}
+            {route === 'processes' && (
+              <ProcessesPage snapshot={snapshot} auth={auth} serverId={activeServerId}
+                server={activeServer} />)}
+            {route === 'terminal' && (
+              <TerminalPage auth={auth} serverId={activeServerId} server={activeServer} />)}
+            {route === 'applications' && (
+              <ApplicationsPage auth={auth} serverId={activeServerId} server={activeServer} />)}
+            {route === 'my-gpu' && (
+              <MyGpuPage auth={auth} snapshot={snapshot} serverId={activeServerId}
+                onSwitchServer={selectServer} />)}
+            {route === 'schedule' && (
+              <SchedulePage auth={auth} serverId={activeServerId} server={activeServer} />)}
+            {route === 'gpu-admin' && (
+              <GpuAdminPage serverId={activeServerId} servers={servers}
+                onSwitchServer={selectServer} />)}
+            {route === 'servers' && (
+              <ServersPage
+                onChange={reloadServers}
+                onOpen={(id) => { selectServer(id); navigate('dashboard'); }}
+              />)}
             {route === 'users' && <UsersPage auth={auth} />}
             {route === 'roles' && <RolesPage auth={auth} />}
             {route === 'config' && <ConfigPage onSaved={reloadAuth} />}

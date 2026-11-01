@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AreaChart, ChartCard } from '../components/Chart';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { IconRefresh, IconStop } from '../components/Icons';
-import { Chip, Empty, KeyValue, Panel, Stat } from '../components/ui';
+import { Bar, Chip, Empty, KeyValue, Panel, Stat } from '../components/ui';
 import { SummaryCard, SummaryStat } from '../components/Summary';
 import { useToast } from '../components/Toast';
 import type { MetricsState } from '../hooks/useMetrics';
@@ -12,13 +12,20 @@ import {
 } from '../lib/format';
 import { api } from '../lib/api';
 import { can } from '../lib/access';
-import type { AuthStatus, GpuDevice, GpuProcess, GpuProcessResponse } from '../lib/types';
+import type { AuthStatus, GpuDevice, GpuProcess, GpuProcessResponse, ServerOption } from '../lib/types';
 
 const C = { util: '#4ade80', mem: '#a78bfa', temp: '#fb7185', power: '#fbbf24' };
 
 type TaskFilter = 'all' | 'python' | 'other';
 
-export default function GpuPage({ metrics, auth }: { metrics: MetricsState; auth: AuthStatus }) {
+export default function GpuPage({
+  metrics, auth, serverId, server,
+}: {
+  metrics: MetricsState;
+  auth: AuthStatus;
+  serverId: number | null;
+  server?: ServerOption | null;
+}) {
   const { snapshot, history } = metrics;
   const toast = useToast();
 
@@ -31,16 +38,27 @@ export default function GpuPage({ metrics, auth }: { metrics: MetricsState; auth
   const [busy, setBusy] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [filter, setFilter] = useState<TaskFilter>('all');
+  const lastError = useRef<string | null>(null);
+
+  // A different machine means a different set of GPUs.
+  useEffect(() => { setSelected(0); }, [serverId]);
 
   const loadProcesses = useCallback(async () => {
+    if (!serverId) return;
     try {
-      setData(await api.gpuProcesses());
+      setData(await api.gpuProcesses(serverId));
+      lastError.current = null;
     } catch (err) {
-      toast({ tone: 'err', title: '获取 GPU 任务失败', message: (err as Error).message });
+      const message = (err as Error).message;
+      // The task list polls; only surface a new error once instead of every tick.
+      if (lastError.current !== message) {
+        lastError.current = message;
+        toast({ tone: 'err', title: '获取 GPU 任务失败', message });
+      }
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, serverId]);
 
   const canDetail = can(auth, 'gpu.detail');
   const canHistory = can(auth, 'gpu.history');
@@ -48,11 +66,11 @@ export default function GpuPage({ metrics, auth }: { metrics: MetricsState; auth
 
   const interval = Math.max(2000, (snapshot?.environment.refreshInterval ?? 2) * 1000);
   useEffect(() => {
-    if (!canTasks) return;
+    if (!canTasks || !serverId) return;
     loadProcesses();
     const timer = window.setInterval(loadProcesses, interval);
     return () => window.clearInterval(timer);
-  }, [loadProcesses, interval, canTasks]);
+  }, [loadProcesses, interval, canTasks, serverId]);
 
   const gpuState = snapshot?.gpu;
   const devices = gpuState?.gpus ?? [];
@@ -106,7 +124,8 @@ export default function GpuPage({ metrics, auth }: { metrics: MetricsState; auth
     setBusy(true);
     setDialogError(null);
     try {
-      const result = await api.killGpuProcess(target.pid, { force: mode === 'kill', tree: includeChildren });
+      const result = await api.killGpuProcess(
+        target.pid, { force: mode === 'kill', tree: includeChildren }, serverId);
       toast({
         tone: 'ok',
         title: `已发送 ${result.signal ?? 'TERM'} → PID ${target.pid}`,
@@ -125,7 +144,19 @@ export default function GpuPage({ metrics, auth }: { metrics: MetricsState; auth
     }
   };
 
-  if (!snapshot) return <Empty>正在建立实时数据流…</Empty>;
+  if (!snapshot) {
+    if (metrics.error) {
+      return (
+        <div className="col" style={{ gap: 12 }}>
+          <div className="alert crit">
+            无法从服务器「{server?.name ?? '当前服务器'}」获取 GPU 数据：{metrics.error}
+          </div>
+          <div><button className="btn" onClick={metrics.refresh}>重新采集</button></div>
+        </div>
+      );
+    }
+    return <Empty>正在建立实时数据流…</Empty>;
+  }
   if (!canDetail && !canHistory && !canTasks) {
     return (
       <Empty>
@@ -141,21 +172,19 @@ export default function GpuPage({ metrics, auth }: { metrics: MetricsState; auth
         <div>
           <h1>GPU 看板</h1>
           <p>
+            {server ? `${server.name} · ${server.ip} · ` : ''}
             {gpuState?.available
               ? `驱动 ${gpuState.driver.driverVersion ?? '—'} · CUDA ${gpuState.driver.cudaVersion ?? '—'} · ${devices.length} 张卡`
               : gpuState?.reason ?? 'nvidia-smi 不可用'}
           </p>
         </div>
         <div className="flex1" />
-        {devices.length > 1 && (canDetail || canHistory) && (
-          <div className="seg">
-            {devices.map((g) => (
-              <button key={g.index} className={g.index === device?.index ? 'active' : ''}
-                onClick={() => setSelected(g.index)}>
-                GPU {g.index}
-              </button>
-            ))}
-          </div>
+        {server && (
+          <Chip tone={server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}
+            title={`服务器状态：${server.status}`}>
+            <span className={`dot ${server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}`} />
+            {server.name}
+          </Chip>
         )}
         {canTasks && (
           <button className="btn" onClick={loadProcesses}>
@@ -164,11 +193,42 @@ export default function GpuPage({ metrics, auth }: { metrics: MetricsState; auth
         )}
       </div>
 
+      {devices.length > 1 && (canDetail || canHistory) && (
+        <div className="gpu-picker">
+          {devices.map((g) => {
+            const memRatio = g.memory.total
+              ? ((g.memory.used ?? 0) / g.memory.total) * 100
+              : 0;
+            return (
+              <button
+                key={g.index}
+                type="button"
+                className={`gpu-picker-item ${g.index === device?.index ? 'active' : ''}`}
+                onClick={() => setSelected(g.index)}
+                title={g.name ?? `GPU ${g.index}`}
+              >
+                <div className="gpu-picker-head">
+                  <b>GPU {g.index}</b>
+                  <span className="muted">{g.temperature === null ? '—' : `${g.temperature} °C`}</span>
+                </div>
+                <div className="gpu-picker-name">{g.name ?? '未知显卡'}</div>
+                <Bar value={g.utilization ?? 0} thin />
+                <div className="gpu-picker-stats">
+                  <span>算力 {g.utilization === null ? '—' : `${g.utilization}%`}</span>
+                  <span>显存 {memRatio ? `${memRatio.toFixed(0)}%` : '0%'}</span>
+                  <span>{formatMiB(g.memory.used)}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {!gpuState?.available && (
         <div className="alert warn">
-          未检测到可用的 NVIDIA GPU：{gpuState?.reason ?? '未知原因'}。
-          Docker 部署时需安装 nvidia-container-toolkit，并在 compose 中启用 GPU 设备预留
-          （<code>NVIDIA_VISIBLE_DEVICES=all</code>）。
+          服务器「{server?.name ?? '当前服务器'}」未检测到可用的 NVIDIA GPU：{gpuState?.reason ?? '未知原因'}。
+          请确认目标服务器已安装 NVIDIA 驱动（提供 <code>nvidia-smi</code>），
+          并在「服务器管理」中测试该服务器的 SSH 连接。
         </div>
       )}
 

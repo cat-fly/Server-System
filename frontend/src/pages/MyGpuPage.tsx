@@ -36,9 +36,13 @@ function timeText(value: string | null | undefined): string {
 export default function MyGpuPage({
   auth,
   snapshot,
+  serverId,
+  onSwitchServer,
 }: {
   auth: AuthStatus;
   snapshot: Snapshot | null;
+  serverId: number | null;
+  onSwitchServer?: (id: number) => void;
 }) {
   const toast = useToast();
   const [data, setData] = useState<MyGpuOverview | null>(null);
@@ -74,8 +78,9 @@ export default function MyGpuPage({
   const state = data?.active ? 'approved' : data?.upcoming ? 'upcoming' : data?.pending ? 'pending' : 'idle';
   const live = useMemo(() => {
     if (focus?.gpuIndex === null || focus?.gpuIndex === undefined) return undefined;
+    if (focus.serverId !== serverId) return undefined;
     return snapshot?.gpu.gpus.find((g) => g.index === focus.gpuIndex);
-  }, [focus, snapshot]);
+  }, [focus, snapshot, serverId]);
 
   const startMs = focus ? new Date(focus.startAt).getTime() : 0;
   const endMs = focus ? new Date(focus.endAt).getTime() : 0;
@@ -151,7 +156,19 @@ export default function MyGpuPage({
           <>
             <div className="mygpu-title">
               <h2>GPU {focus.gpuIndex ?? '—'}</h2>
-              <span>{live?.name ?? '未检测到显卡信息'}</span>
+              <span>
+                {focus.serverName
+                  ? `${focus.serverName} · `
+                  : focus.serverId === null
+                    ? '旧记录（未关联服务器） · '
+                    : ''}
+                {live?.name ?? (focus.serverId === null ? '升级前的申请记录' : '未检测到显卡信息')}
+              </span>
+              {focus.serverId !== null && focus.serverId !== serverId && (
+                <button className="btn sm" onClick={() => onSwitchServer?.(focus.serverId as number)}>
+                  切换到该服务器
+                </button>
+              )}
             </div>
 
             {data?.active && (
@@ -207,7 +224,11 @@ export default function MyGpuPage({
 
             <div className="mygpu-actions">
               {can(auth, 'gpu.view') && (
-                <button className="btn" onClick={() => { window.location.hash = '#/gpu'; }}>
+                <button className="btn" onClick={() => {
+                  // The GPU dashboard follows the server selected in the top bar.
+                  if (focus.serverId && focus.serverId !== serverId) onSwitchServer?.(focus.serverId);
+                  window.location.hash = '#/gpu';
+                }}>
                   查看 GPU 任务
                 </button>
               )}
@@ -274,6 +295,7 @@ export default function MyGpuPage({
               <thead>
                 <tr>
                   <th className="num">#</th>
+                  <th>服务器</th>
                   <th>GPU</th>
                   <th>使用时段</th>
                   <th>用途</th>
@@ -286,6 +308,9 @@ export default function MyGpuPage({
                 {data.recent.map((app) => (
                   <tr key={app.id}>
                     <td className="num muted">{app.id}</td>
+                    <td>{app.serverName ?? (app.serverId === null
+                      ? <span className="muted">未关联</span>
+                      : <span className="muted">—</span>)}</td>
                     <td className="num">{app.gpuIndex ?? '—'}</td>
                     <td className="mono muted">
                       {timeText(app.startAt)}<br />{timeText(app.endAt)}

@@ -93,6 +93,8 @@ body::before {
 
 .topbar {
   grid-column: 1 / -1;
+  position: relative;
+  z-index: 40;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -151,6 +153,167 @@ body::before {
 .hostchip span {
   color: var(--text-mute);
   font-size: 11.5px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 自定义下拉选择器（替代原生 select，统一深色主题）                     */
+/* ------------------------------------------------------------------ */
+.select2 {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  vertical-align: middle;
+}
+.select2-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px 7px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.select2-trigger:hover:not(:disabled) { border-color: var(--accent); }
+.select2.open .select2-trigger,
+.select2-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15);
+}
+.select2.is-disabled .select2-trigger {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.select2-icon {
+  display: flex;
+  color: var(--text-mute);
+  flex: none;
+}
+.select2-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.select2-label {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.select2-hint {
+  color: var(--text-mute);
+  font-size: 11.5px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.select2-trigger > svg {
+  flex: none;
+  color: var(--text-mute);
+  transition: transform 0.18s;
+}
+.select2.open .select2-trigger > svg { transform: rotate(180deg); }
+
+.select2.sm .select2-trigger { padding: 5px 9px; font-size: 12px; }
+.select2.pill .select2-trigger {
+  padding: 4px 10px 4px 12px;
+  border-radius: 999px;
+  border-color: var(--border);
+  background: var(--panel);
+  font-size: 12.5px;
+  font-weight: 600;
+  gap: 7px;
+}
+.select2.pill .select2-trigger:hover:not(:disabled) { background: var(--panel-hover); }
+.select2.pill .select2-label { font-weight: 600; }
+.server-switch .select2-trigger { max-width: 300px; }
+
+/* 表单里与输入框同宽 */
+.field > .select2,
+.apply-section > .select2 {
+  display: flex;
+  width: 100%;
+}
+
+.select2-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 80;
+  min-width: 100%;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+  animation: select2-in 0.12s ease-out;
+}
+.select2-menu.up { top: auto; bottom: calc(100% + 6px); }
+.select2.pill .select2-menu { min-width: 290px; }
+@keyframes select2-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.select2-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.select2-option[data-active="true"] { background: var(--panel-hover); }
+.select2-option.selected .select2-option-label { color: var(--accent); }
+.select2-option:disabled { opacity: 0.45; cursor: not-allowed; }
+.select2-option-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.select2-option-label {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.select2-option-hint {
+  color: var(--text-mute);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.select2-check {
+  display: flex;
+  color: var(--accent);
+  flex: none;
+}
+.select2-empty {
+  padding: 10px 12px;
+  color: var(--text-mute);
+  font-size: 12px;
 }
 
 .sidebar {
@@ -661,6 +824,8 @@ table.data tbody tr:hover td.sticky-col {
 
 .seg {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
@@ -677,6 +842,42 @@ table.data tbody tr:hover td.sticky-col {
 }
 .seg button + button { border-left: 1px solid var(--border); }
 .seg button.active { background: var(--panel-hover); color: var(--text); }
+
+/* 多卡服务器：GPU 选择卡片（一屏看全每张卡的状态） */
+.gpu-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+.gpu-picker-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s, background 0.15s;
+}
+.gpu-picker-item:hover { background: var(--panel-hover); }
+.gpu-picker-item.active {
+  border-color: var(--accent);
+  background: var(--panel-hover);
+}
+.gpu-picker-head { display: flex; align-items: center; justify-content: space-between; }
+.gpu-picker-head b { font-size: 12.5px; }
+.gpu-picker-name {
+  font-size: 11px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gpu-picker-stats { display: flex; gap: 10px; font-size: 11px; color: var(--text-mute); }
 
 input.text, select.text {
   background: var(--bg-elevated);

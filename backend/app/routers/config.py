@@ -92,7 +92,7 @@ def update_config(key: str, payload: ConfigUpdate, user: User = Depends(manage_c
 
 def _apply_live(key: str) -> None:
     """Propagate values that a background loop caches at construction time."""
-    from ..metrics import metrics
+    from ..remote_metrics import hub
 
     if key == "monitor.history_size":
-        metrics.resize_history(runtime_config.get_int("monitor.history_size", 900))
+        hub.resize_history(runtime_config.get_int("monitor.history_size", 900))

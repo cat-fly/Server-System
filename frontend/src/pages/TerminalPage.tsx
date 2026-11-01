@@ -6,7 +6,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { IconClose, IconPlus, IconRefresh } from '../components/Icons';
 import { Empty } from '../components/ui';
 import { terminalUrl } from '../lib/api';
-import type { AuthStatus } from '../lib/types';
+import type { AuthStatus, ServerOption } from '../lib/types';
 
 export interface TerminalApi {
   send: (text: string, enter?: boolean) => void;
@@ -59,13 +59,27 @@ const QUICK_COMMANDS = [
 
 let tabSeq = 1;
 
-export default function TerminalPage({ auth }: { auth: AuthStatus }) {
+export default function TerminalPage({
+  auth, serverId, server,
+}: { auth: AuthStatus; serverId: number | null; server?: ServerOption | null }) {
   const [tabs, setTabs] = useState<TermTab[]>(() => [{ id: 1, mode: 'container' }]);
   const [active, setActive] = useState<number>(1);
   const [confirmHost, setConfirmHost] = useState(false);
   const apis = useRef(new Map<number, TerminalApi>());
   const statuses = useRef(new Map<number, { status: Status; session?: SessionInfo }>());
   const [, forceRender] = useState(0);
+  const serverRef = useRef<number | null>(serverId);
+
+  // Terminals are bound to one machine: switching servers starts a clean set.
+  useEffect(() => {
+    if (serverRef.current === serverId) return;
+    serverRef.current = serverId;
+    tabSeq += 1;
+    setTabs([{ id: tabSeq, mode: 'container' }]);
+    setActive(tabSeq);
+    apis.current.clear();
+    statuses.current.clear();
+  }, [serverId]);
 
   const publish = useCallback((id: number, value: { status: Status; session?: SessionInfo }) => {
     statuses.current.set(id, value);
@@ -116,7 +130,8 @@ export default function TerminalPage({ auth }: { auth: AuthStatus }) {
     <>
       <div className="term-toolbar">
         <span className="chip info mono">{auth.shell || 'shell'}</span>
-        {activeTab?.mode === 'host' && <span className="chip crit">宿主机 root</span>}
+        {server && <span className="chip mono" title={server.ip}>SSH · {server.name}</span>}
+        {activeTab?.mode === 'host' && !serverId && <span className="chip crit">宿主机 root</span>}
         {currentStatus?.session && (
           <span className="chip mono" title="工作目录">{currentStatus.session.cwd}</span>
         )}
@@ -145,7 +160,7 @@ export default function TerminalPage({ auth }: { auth: AuthStatus }) {
           <IconRefresh /> 重连
         </button>
         <button className="btn sm primary" onClick={() => addTab('container')}><IconPlus /> 新建</button>
-        {hostAllowed && (
+        {!serverId && hostAllowed && (
           <button className="btn sm danger" title="以宿主机 root 身份执行命令"
             onClick={() => setConfirmHost(true)}>
             宿主机终端
@@ -192,6 +207,7 @@ export default function TerminalPage({ auth }: { auth: AuthStatus }) {
             <TerminalView
               tabId={tab.id}
               mode={tab.mode}
+              serverId={serverId}
               visible={tab.id === active}
               onApi={(api) => register(tab.id, api)}
               onStatus={(value) => publish(tab.id, value)}
@@ -241,12 +257,13 @@ function statusLabel(status?: Status) {
 interface TerminalViewProps {
   tabId: number;
   mode: TerminalMode;
+  serverId: number | null;
   visible: boolean;
   onApi: (api: TerminalApi | null) => void;
   onStatus: (value: { status: Status; session?: SessionInfo }) => void;
 }
 
-function TerminalView({ tabId, mode, visible, onApi, onStatus }: TerminalViewProps) {
+function TerminalView({ tabId, mode, serverId, visible, onApi, onStatus }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -304,7 +321,8 @@ function TerminalView({ tabId, mode, visible, onApi, onStatus }: TerminalViewPro
 
       const dims = safeDims(fit);
       onStatus({ status: 'connecting', session: sessionRef.current ?? undefined });
-      const socket = new WebSocket(terminalUrl(dims.cols, dims.rows, undefined, mode));
+      const socket = new WebSocket(
+        terminalUrl(dims.cols, dims.rows, serverId, serverId ? undefined : mode));
       socket.binaryType = 'arraybuffer';
       socketRef.current = socket;
 
@@ -456,7 +474,7 @@ function TerminalView({ tabId, mode, visible, onApi, onStatus }: TerminalViewPro
       termRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId, mode]);
+  }, [tabId, mode, serverId]);
 
   useEffect(() => {
     if (!visible) return;

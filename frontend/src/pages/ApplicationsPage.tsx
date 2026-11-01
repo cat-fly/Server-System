@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
   IconAlert, IconCalendar, IconCheck, IconClose, IconGantt, IconPlus, IconRefresh,
 } from '../components/Icons';
 import { Chip, Empty, KeyValue, Panel } from '../components/ui';
+import { Select } from '../components/Select';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { can } from '../lib/access';
 import { formatDuration, truncate } from '../lib/format';
 import type {
-  ApplicationTimeline, AuthStatus, Eligibility, FreeSlot, GpuApplication,
+  ApplicationTimeline, AuthStatus, Eligibility, FreeSlot, GpuApplication, ServerOption,
 } from '../lib/types';
 
 type Tab = 'mine' | 'pending' | 'all';
@@ -117,7 +118,13 @@ function barGeometry(app: GpuApplication, from: number, to: number) {
   return { left, width };
 }
 
-export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
+export default function ApplicationsPage({
+  auth, serverId, server,
+}: {
+  auth: AuthStatus;
+  serverId: number | null;
+  server?: ServerOption | null;
+}) {
   const toast = useToast();
   const canManage = can(auth, 'application.review');
   const canApply = can(auth, 'application.create');
@@ -161,13 +168,16 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
   const [comment, setComment] = useState('');
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const lastError = useRef<string | null>(null);
 
   const load = useCallback(async () => {
+    if (!serverId) return;
     try {
       const [nextEligibility, nextTimeline] = await Promise.all([
-        canApply ? api.eligibility() : Promise.resolve(null),
-        api.timeline(days),
+        canApply ? api.eligibility(serverId) : Promise.resolve(null),
+        api.timeline(days, serverId),
       ]);
+      lastError.current = null;
       setEligibility(nextEligibility);
       setTimeline(nextTimeline);
 
@@ -202,11 +212,24 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
           : next;
       });
     } catch (err) {
-      toast({ tone: 'err', title: '加载 GPU 申请失败', message: (err as Error).message });
+      const message = (err as Error).message;
+      if (lastError.current !== message) {
+        lastError.current = message;
+        toast({ tone: 'err', title: '加载 GPU 申请失败', message });
+      }
     } finally {
       setLoading(false);
     }
-  }, [canApply, canManage, canViewAll, days, pageByTab, pageSize, toast]);
+  }, [canApply, canManage, canViewAll, days, pageByTab, pageSize, toast, serverId]);
+
+  // Switching machines invalidates the per-server eligibility, timeline and form.
+  useEffect(() => {
+    setEligibility(null);
+    setTimeline(null);
+    setFormOpen(false);
+    setSlots([]);
+    setPickedSlot(null);
+  }, [serverId]);
 
   useEffect(() => {
     load();
@@ -237,7 +260,7 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
     let alive = true;
     setSlotsLoading(true);
     setSlotsError(null);
-    api.freeSlots(Number(gpuIndex), slotDays)
+    api.freeSlots(Number(gpuIndex), slotDays, serverId)
       .then((res) => { if (alive) setSlots(res.slots); })
       .catch((err) => {
         if (!alive) return;
@@ -246,7 +269,7 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
       })
       .finally(() => { if (alive) setSlotsLoading(false); });
     return () => { alive = false; };
-  }, [formOpen, gpuIndex, slotDays]);
+  }, [formOpen, gpuIndex, slotDays, serverId]);
 
   const startApply = () => {
     if (notice) {
@@ -342,6 +365,7 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
     setSubmitting(true);
     try {
       const created = await api.createApplication({
+        serverId: serverId as number,
         gpuIndex: Number(gpuIndex),
         startAt: start.toISOString(),
         endAt: end.toISOString(),
@@ -476,11 +500,19 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
         <div>
           <h1>GPU 使用申请</h1>
           <p>
+            {server ? `当前服务器：${server.name}（${server.ip}）。` : ''}
             单次最长 {maxDays} 天；申请时间不可重叠。
             排期见「GPU 排期」，当前使用与倒计时见「我的 GPU」。
           </p>
         </div>
         <div className="flex1" />
+        {server && (
+          <Chip tone={server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}
+            title={`服务器状态：${server.status}`}>
+            <span className={`dot ${server.status === 'online' ? 'ok' : server.status === 'error' ? 'crit' : ''}`} />
+            {server.name}
+          </Chip>
+        )}
         <div className="seg">
           {[7, 14, 30].map((d) => (
             <button key={d} className={days === d ? 'active' : ''} onClick={() => setDays(d)}>
@@ -703,6 +735,7 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
                 <tr>
                   <th className="num">#</th>
                   <th>申请人</th>
+                  <th>服务器</th>
                   <th>GPU</th>
                   <th>使用时段</th>
                   <th>用途</th>
@@ -720,6 +753,17 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
                     <td>
                       <div className="cell-title">{app.userName || app.userAccount}</div>
                       <div className="cell-sub mono">{app.userAccount}</div>
+                    </td>
+                    <td>
+                      {app.serverName ? (
+                        <span className="nowrap">{app.serverName}</span>
+                      ) : app.serverId === null ? (
+                        <span className="muted" title="多服务器升级前的历史记录，未关联具体服务器">
+                          未关联（旧记录）
+                        </span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
                     </td>
                     <td className="num">{app.gpuIndex === null ? '任意' : app.gpuIndex}</td>
                     <td className="mono muted">{text(app.startAt)}<br />{text(app.endAt)}</td>
@@ -779,10 +823,13 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
           <span className="spacer" />
           <label className="pager-size">
             每页
-            <select className="text" value={pageSize}
-              onChange={(e) => changePageSize(Number(e.target.value))}>
-              {sizeOptions.map((size) => <option key={size} value={size}>{size} 条</option>)}
-            </select>
+            <Select
+              size="sm"
+              value={String(pageSize)}
+              ariaLabel="每页条数"
+              options={sizeOptions.map((size) => ({ value: String(size), label: `${size} 条` }))}
+              onChange={(value) => changePageSize(Number(value))}
+            />
           </label>
           <button className="btn sm" disabled={currentPage <= 1} onClick={() => changePage(currentPage - 1)}>
             上一页
@@ -836,6 +883,7 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
               <div>
                 <h2>申请使用 GPU</h2>
                 <p>
+                  {server ? `服务器：${server.name} · ` : ''}
                   单次最长 {maxDays} 天，{autoApprove ? '提交后系统自动审核通过' : '提交后等待管理员审核'}
                 </p>
               </div>
@@ -854,14 +902,17 @@ export default function ApplicationsPage({ auth }: { auth: AuthStatus }) {
                   <b>选择显卡</b>
                   <span>必须选择具体一张</span>
                 </div>
-                <select className="text" value={gpuIndex}
-                  onChange={(e) => { setGpuIndex(e.target.value); setPickedSlot(null); }}>
-                  {(eligibility?.gpus ?? timeline?.gpus ?? []).map((g) => (
-                    <option key={g.index} value={g.index}>
-                      GPU {g.index}{g.name ? ` · ${g.name}` : ''}
-                    </option>
-                  ))}
-                </select>
+                <Select
+                  value={gpuIndex}
+                  placeholder="请选择显卡"
+                  ariaLabel="选择显卡"
+                  options={(eligibility?.gpus ?? timeline?.gpus ?? []).map((g) => ({
+                    value: String(g.index),
+                    label: `GPU ${g.index}`,
+                    hint: g.name ?? '',
+                  }))}
+                  onChange={(value) => { setGpuIndex(value); setPickedSlot(null); }}
+                />
               </section>
 
               <section className="apply-section">

@@ -1,15 +1,31 @@
 # Server System · 服务器状态监控与管理
 
-一套通过 Docker 打包部署的服务器运维平台：**实时状态看板**、**GPU 状态与任务管理**、**GPU 使用申请与审批**、**RBAC 用户权限体系**、**可视化配置管理**，以及基于真实 PTY 的 **Web 终端**。
+一套通过 Docker 打包部署的**多服务器**运维平台：在系统中配置多台服务器的 hostname / IP / SSH 账号密码后，即可统一查看各机器的**实时状态看板**、管理每台机器上的**多张 GPU**、处理 **GPU 使用申请与审批**，并具备 **RBAC 用户权限体系**、**可视化配置管理**与基于 SSH 的 **Web 终端**。
 
-- 后端：Python 3.11 + FastAPI + SQLAlchemy(SQLite) + psutil + `nvidia-smi`
+- 后端：Python 3.11 + FastAPI + SQLAlchemy(SQLite) + Paramiko（SSH 采集）
 - 前端：React 18 + TypeScript + Vite + xterm.js（自绘 SVG 图表，无重型图表依赖）
+- 采集：SSH 直连各服务器，上传仅依赖 Python3 标准库的采集脚本；无需在被管服务器上安装 Agent
 - 认证：账号密码登录 + JWT（HttpOnly Cookie / Bearer 双支持）
 - 部署：多阶段 Dockerfile（Node 构建前端 → Python 运行时），`docker compose` 一键启动
 
 ---
 
 ## 功能
+
+### 0. 多服务器管理
+系统本身可以独立部署在任意一台机器上（不要求安装 GPU 或 nvidia-smi），通过「服务器管理」页面接入其它服务器：
+
+- 每台服务器保存 **名称、hostname、IP、SSH 端口、SSH 用户名、SSH 密码**，可随时启用/停用
+- 支持接入**任意数量**的服务器；每台服务器可拥有**任意数量**的 GPU，GPU 编号在该服务器内唯一
+- 采集方式：系统通过 SSH 登录目标机器，自动上传自包含采集脚本 `/tmp/ssm-agent.py`（仅用 Python3 标准库），按刷新间隔读取 `/proc` 与 `nvidia-smi`
+- 添加/编辑后可一键**测试连接**：返回主机名、登录 UID、python3 路径与版本、nvidia-smi 是否可用、检测到的 GPU 数量
+- 顶栏提供**服务器选择器**（记住上次选择），服务器看板、GPU 看板、进程管理、终端、GPU 申请、GPU 排期、GPU 管理都作用于当前选中的服务器
+- 各页面标题处显示当前服务器名称与在线状态徽标；服务器掉线时页面会给出明确错误与重试入口，而不是空白或反复弹提示
+- **GPU 申请记录 / 我的 GPU 跨服务器汇总**（表格带「服务器」列）；提交申请与查看排期始终作用于当前选中的服务器，其中的 GPU 编号也只在该服务器内有效
+- GPU 看板提供**多卡选择卡片**：一屏显示当前服务器每张卡的算力、显存与温度，点击即可切换详情；GPU 管理页可直接切换服务器
+- SSH 密码使用服务端密钥派生的 **Fernet** 密钥加密存储，接口只返回 `hasPassword`，任何接口都不会回显明文
+- 每台服务器有独立的连接复用（持久 SSH 连接 + 自动重连）、采样循环、历史趋势与订阅者，单台机器掉线不影响其它机器
+- 目标机器要求：Linux + `python3`；GPU 监控需要 `nvidia-smi`（缺失时 GPU 功能自动降级，服务器看板仍可用）；建议使用 root 或具备免密 `sudo -n` 的账号，否则无法读取/终止其它用户的进程
 
 ### 1. 服务器看板
 | 分类 | 指标 |
@@ -141,16 +157,35 @@ GPU 模块权限：`gpu.detail`、`gpu.history`、`gpu.tasks`、`gpu.task.stop`�
 
 ---
 
+## 多服务器接入步骤
+
+1. 用管理员账号登录系统（内置 `admin` 角色自动拥有 `server.manage` 权限）
+2. 进入「系统 → 服务器管理」，点击「添加服务器」，填写：
+   | 字段 | 说明 |
+   | --- | --- |
+   | 服务器名称 | 界面展示用的唯一名称，例如 `gpu-node-1` |
+   | 主机名 | 选填，留空时使用测试连接获取到的 hostname |
+   | IP / 域名 | 系统连接该服务器使用的地址 |
+   | SSH 端口 | 默认 22 |
+   | SSH 用户名 | 建议 `root`，或具备免密 `sudo -n` 的账号 |
+   | SSH 密码 | 加密存储，编辑时留空表示不修改 |
+   | 启用状态 | 停用后不再采集该服务器，但配置与申请记录保留 |
+3. 勾选「创建后立即测试 SSH 连接」，保存后即可看到连接结果与识别到的 GPU 数量
+4. 顶栏选择该服务器，即可查看看板、GPU、进程与终端；GPU 管理页可逐卡控制「看板显示 / 允许申请」
+5. 每台服务器的 GPU 设置（可见性、是否开放申请）相互独立，申请与排期也按服务器隔离
+
+> 如果系统自身就部署在需要监控的机器上，仍然需要把本机作为一台服务器添加进来（填本机 IP 或 127.0.0.1，并确保 SSH 可登录），系统不再采集容器自身的指标。
+>
+> 想给普通用户开放「服务器管理」入口，可在「角色权限」中为其勾选 `server.manage`（添加/编辑/删除服务器并测试 SSH 连接）。
+
+---
+
 ## 快速开始（Docker）
 
 前置要求：
 1. 宿主机已安装 Docker Engine 与 Docker Compose v2
-2. 需要 GPU 监控时，宿主机已安装 **NVIDIA 驱动** 与 **nvidia-container-toolkit**
-   ```bash
-   sudo apt-get install -y nvidia-container-toolkit
-   sudo nvidia-ctk runtime configure --runtime=docker
-   sudo systemctl restart docker
-   ```
+2. 被监控的服务器可直接通过 SSH 登录（系统本身不要求 GPU 或 nvidia-smi）
+3. 如需在 GPU 看板中查看指标，被监控服务器需已安装 **NVIDIA 驱动**（提供 `nvidia-smi`）
 
 启动：
 ```bash
@@ -280,6 +315,8 @@ docker run -d --name server-system \
 
 ## 容器内如何读到宿主机数据
 
+> 多服务器模式下，指标由**各被管服务器**上的采集脚本读取本机 `/proc` 与 `nvidia-smi`，系统容器本身不再采集宿主数据。下表是容器直连宿主机（旧版单机模式）的说明，仅在使用本地回退时相关；`docker-compose.yml` 中的挂载与权限可保留，但已不是必需项。
+
 | 数据 | 依赖 | 说明 |
 | --- | --- | --- |
 | CPU / 内存 / 负载 | 无需特殊配置 | `/proc/stat`、`/proc/meminfo`、`/proc/loadavg` 本身就是全机维度 |
@@ -333,29 +370,43 @@ cd ../backend && python run.py
 | PUT | `/api/auth/profile` | 登录 | 修改用户名/账号/邮箱 |
 | POST | `/api/auth/password` | 登录 | 修改密码并续签会话 |
 
+### 服务器管理
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/servers/options` | 登录 | 顶栏服务器选择器数据（id/name/hostname/ip/enabled/status/gpuCount） |
+| GET | `/api/servers` | `server.manage` | 服务器完整列表（不含密码明文，仅 `hasPassword`） |
+| POST | `/api/servers` | `server.manage` | 新增服务器；`test=true` 时同步测试 SSH 并返回结果 |
+| PUT | `/api/servers/{id}` | `server.manage` | 修改服务器；`password` 留空表示不修改 |
+| DELETE | `/api/servers/{id}` | `server.manage` | 删除服务器及其 GPU 申请记录 |
+| POST | `/api/servers/{id}/test` | `server.manage` | 测试连接、上传采集脚本并返回 GPU 数量 |
+
 ### 监控与任务
+> 以下接口均支持 `?serverId=` 指定服务器；省略时使用第一台启用的服务器。
+
 | 方法 | 路径 | 权限 |
 | --- | --- | --- |
 | GET | `/api/snapshot` / `/api/history` / `/api/system` / `/api/temperatures` | `dashboard.view` |
 | GET | `/api/processes` | `process.view` |
 | POST | `/api/processes/{pid}/kill` | `process.stop` |
 | GET | `/api/gpu`、`/api/gpu/processes` | `gpu.view` |
+| GET | `/api/gpu/admin`、`PUT /api/gpu/admin/{index}` | `gpu.manage` |
 | POST | `/api/gpu/processes/{pid}/kill` | `gpu.task.stop` |
 | GET | `/api/terminal/sessions` | `terminal.use` |
-| WS | `/ws/stream`、`/ws/terminal` | JWT（Cookie 或 `?token=`） |
+| WS | `/ws/stream?serverId=`、`/ws/terminal?serverId=` | JWT（Cookie 或 `?token=`） |
 
 ### GPU 申请
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/api/applications/eligibility` | `application.create` | 是否可申请、下次可申请时间、可选 GPU |
-| GET | `/api/applications/overview` | `application.create` | 我的 GPU 总览（当前/待审核/统计） |
-| GET | `/api/applications?scope=mine\|pending\|all&page=1&pageSize=10` | 对应权限 | 分页申请列表，返回 `total/page/pages/pageSize` |
-| POST | `/api/applications` | `application.create` | 提交申请（`gpuIndex` 必填，必须为具体 GPU） |
+| GET | `/api/applications/eligibility?serverId=` | `application.create` | 是否可申请、下次可申请时间、可选 GPU |
+| GET | `/api/applications/overview` | `application.create` | 我的 GPU 总览（当前/待审核/统计，跨服务器） |
+| GET | `/api/applications?scope=mine\|pending\|all&page=1&pageSize=10&serverId=` | 对应权限 | 分页申请列表，返回 `total/page/pages/pageSize` |
+| POST | `/api/applications` | `application.create` | 提交申请（`serverId` 与 `gpuIndex` 必填，必须为具体服务器上的具体 GPU） |
 | POST | `/api/applications/{id}/withdraw` | 本人 | 撤销待审核申请，记录撤销时间 |
 | POST | `/api/applications/{id}/release` | 本人 / `application.review` | 释放已通过申请的剩余时段，记录释放时间 |
 | POST | `/api/applications/{id}/cancel` | 本人 / `application.review` | 兼容别名：待审核→撤销，已通过→释放 |
 | POST | `/api/applications/{id}/review` | `application.review` | `{decision: approve\|reject, comment}` |
-| GET | `/api/applications/timeline?days=14` | 申请相关权限 | 时间轴数据 |
+| GET | `/api/applications/timeline?serverId=&days=14` | 申请相关权限 | 时间轴数据 |
+| GET | `/api/applications/free-slots?serverId=&gpuIndex=&days=14` | 申请相关权限 | 指定 GPU 的空闲时段 |
 
 ### 用户、角色与配置
 | 方法 | 路径 | 权限 |
@@ -408,25 +459,27 @@ ServerSystem/
 │       ├── main.py         FastAPI 应用、监控 REST、WebSocket、SPA 托管
 │       ├── config.py       环境变量与基础设施配置
 │       ├── db.py           SQLAlchemy 引擎 / Session / 初始化
-│       ├── models.py       User / Role / Permission / GpuApplication / Setting
+│       ├── models.py       User / Role / Permission / Server / GpuApplication / Setting
 │       ├── permissions.py  权限目录与内置角色
 │       ├── seed.py         权限、角色、配置、初始管理员种子数据
 │       ├── security.py     bcrypt、JWT、RBAC 依赖
 │       ├── runtime_config.py 可编辑配置目录 + 缓存
-│       ├── routers/        auth / users / applications / config
-│       ├── collectors.py   CPU/内存/磁盘/网络/温度/进程采集（支持 /host）
-│       ├── gpu.py          nvidia-smi 解析、Python 任务识别、进程终止
-│       ├── metrics.py      后台采样器、历史环形缓冲、发布订阅
-│       └── terminal.py     PTY 会话管理
+│       ├── routers/        auth / users / applications / config / servers
+│       ├── ssh.py          SSH 连接池、密码加解密、采集脚本上传与执行
+│       ├── agent_script.py 上传到被管服务器的自包含采集脚本（仅标准库）
+│       ├── remote_metrics.py 每台服务器的采样服务、历史与订阅（MetricsHub）
+│       ├── gpu_settings.py 按服务器的 GPU 可见性与申请开关
+│       ├── gpu.py          本地 nvidia-smi 探测（可用性展示）
+│       └── terminal.py     PTY / SSH 终端会话管理
 └── frontend/
     ├── package.json
     ├── vite.config.ts      开发代理 /api、/ws
     └── src/
-        ├── App.tsx         布局、哈希路由、权限导航、登录门禁
+        ├── App.tsx         布局、哈希路由、权限导航、服务器选择器、登录门禁
         ├── lib/            api 客户端、类型、格式化、权限判断
         ├── hooks/          useMetrics（WebSocket 指标流 + 断线重连）
         ├── components/     Chart / Gauge / Summary / ConfirmDialog / Toast / Icons / ui
-        └── pages/          Dashboard / Gpu / Processes / Terminal / Login /
+        └── pages/          Dashboard / Gpu / Processes / Terminal / Login / Servers /
                             Applications / MyGpu / Schedule / Users / Roles / Config / Profile
 ```
 
@@ -438,7 +491,13 @@ ServerSystem/
 删除数据卷中的数据库会重置全部数据（不推荐）。更安全的做法是停止服务后使用 SQLite 客户端将 `users.password_hash` 替换为新 bcrypt 哈希，或临时把 `SSM_DATA_DIR` 指向空目录完成初始化后再迁移。
 
 **看板显示「无 GPU」**
-容器内执行 `nvidia-smi` 验证。报错通常是未安装 nvidia-container-toolkit 或未加 `--gpus all`。
+先确认顶栏选中的服务器正确，再到「服务器管理」点击「测试连接」；返回 `nvidiaSmi: null` 说明该服务器未安装驱动或 `nvidia-smi` 不在 PATH 中。
+
+**添加服务器后看板一直显示连接失败**
+检查 IP/端口是否可达（系统容器到目标机器的 SSH），以及是否使用了 `look_for_keys` 之外的密码认证；错误信息会显示在服务器列表的「状态」列。目标机器必须安装 `python3`（采集脚本运行时依赖）。
+
+**GPU 任务无法停止**
+如果 SSH 账号不是 root 且没有免密 sudo，系统只能终止该账号自己的进程。请改用 root 账号，或为账号配置 `NOPASSWD` 的 sudo 权限。
 
 **磁盘分区看不到数据盘**
 必须使用 `bind.propagation: rslave`。

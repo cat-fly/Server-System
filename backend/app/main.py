@@ -8,37 +8,40 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-from . import collectors, gpu_settings, runtime_config, view_access
+from . import runtime_config, view_access
 from .config import get_settings
-from .db import init_db
-from .gpu import gpu as nvidia
-from .gpu import terminate_process
-from .metrics import metrics
+from .db import SessionLocal, get_db, init_db
+from .models import Server
+from .remote_metrics import hub, load_server
 from .routers import applications as applications_router
 from .routers import auth as auth_router
 from .routers import config as config_router
 from .routers import gpu_admin as gpu_admin_router
+from .routers import servers as servers_router
 from .routers import users as users_router
 from .security import authenticate_ws, require_any, require_permission, user_permissions
+from .ssh import ssh_pool
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"
+STARTED_AT = time.time()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    metrics.resize_history(runtime_config.get_int("monitor.history_size", 900))
-    await metrics.start()
+    hub.resize_history(runtime_config.get_int("monitor.history_size", 900))
+    await hub.start()
     try:
         yield
     finally:
-        await metrics.stop()
+        await hub.stop()
         from .terminal import terminals
 
         terminals.close_all()
@@ -92,6 +95,7 @@ app.include_router(users_router.router)
 app.include_router(applications_router.router)
 app.include_router(config_router.router)
 app.include_router(gpu_admin_router.router)
+app.include_router(servers_router.router)
 
 view_dashboard = require_permission("dashboard.view")
 view_metrics = require_any("dashboard.view", "gpu.view")
@@ -103,12 +107,40 @@ use_terminal = require_permission("terminal.use")
 server_view = view_access.require_server_view
 
 
+def resolve_server_id(server_id: int | None = None, db: Session | None = None) -> int:
+    """Pick the requested server, or the first enabled one when omitted."""
+    if db is None:
+        with SessionLocal() as session:
+            return resolve_server_id(server_id, session)
+    if server_id is not None:
+        row = db.get(Server, server_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="服务器不存在")
+        return row.id
+    row = db.query(Server).filter(Server.enabled.is_(True)).order_by(Server.id).first()
+    if row is None:
+        raise HTTPException(status_code=400, detail="尚未配置服务器，请先在「服务器管理」中添加")
+    return row.id
+
+
+def server_scope(server_id: int | None = Query(None, alias="serverId"),
+                 db: Session = Depends(get_db)) -> int:
+    return resolve_server_id(server_id, db)
+
+
+def _require_server(server_id: int) -> Server:
+    server = load_server(server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    return server
+
+
 @app.get("/api/health")
 async def health() -> dict:
     return {
         "status": "ok",
         "version": __version__,
-        "serviceUptime": round(time.time() - metrics.started_at, 1),
+        "serviceUptime": round(time.time() - STARTED_AT, 1),
         "authEnabled": True,
     }
 
@@ -118,31 +150,40 @@ async def health() -> dict:
 # --------------------------------------------------------------------------- #
 
 @app.get("/api/snapshot", dependencies=[Depends(view_metrics), Depends(server_view)])
-async def snapshot() -> dict:
-    data = metrics.snapshot
+async def snapshot(sid: int = Depends(server_scope)) -> dict:
+    service = hub.service(sid)
+    data = service.snapshot
     if not data:
-        data = await asyncio.to_thread(metrics.collect) or metrics.snapshot
+        data = await asyncio.to_thread(service.collect_once) or service.snapshot
     return data
 
 
 @app.get("/api/history", dependencies=[Depends(view_metrics), Depends(server_view)])
-async def history() -> dict:
+async def history(sid: int = Depends(server_scope)) -> dict:
     return {"interval": runtime_config.get_float("monitor.refresh_interval", 2.0),
-            "points": metrics.history()}
+            "points": hub.service(sid).history()}
 
 
 @app.get("/api/system", dependencies=[Depends(view_dashboard), Depends(server_view)])
-async def system() -> dict:
+async def system(sid: int = Depends(server_scope)) -> dict:
+    service = hub.service(sid)
+    data = service.snapshot or await asyncio.to_thread(service.collect_once) or service.snapshot
     return {
-        "system": await asyncio.to_thread(collectors.collect_system),
-        "temperature": await asyncio.to_thread(collectors.collect_temperatures, settings.host_root),
+        "system": data.get("system") or {},
+        "temperature": data.get("temperature") or {"sensors": [], "fans": [], "cpu": None,
+                                                   "available": False},
     }
 
 
 @app.get("/api/processes", dependencies=[Depends(view_processes), Depends(server_view)])
-async def processes(sort: str = "cpu", limit: int = 100) -> dict:
+async def processes(sort: str = "cpu", limit: int = 100,
+                    sid: int = Depends(server_scope)) -> dict:
     limit = max(1, min(500, limit))
-    return metrics.processes("memory" if sort == "memory" else "cpu", limit)
+    try:
+        return await asyncio.to_thread(
+            hub.service(sid).processes, "memory" if sort == "memory" else "cpu", limit)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from None
 
 
 class KillRequest(BaseModel):
@@ -151,16 +192,21 @@ class KillRequest(BaseModel):
 
 
 @app.post("/api/processes/{pid}/kill", dependencies=[Depends(stop_process), Depends(server_view)])
-async def kill_process(pid: int, payload: KillRequest) -> dict:
-    result = await asyncio.to_thread(terminate_process, pid, payload.force, payload.tree)
+async def kill_process(pid: int, payload: KillRequest,
+                       sid: int = Depends(server_scope)) -> dict:
+    if not runtime_config.get_bool("feature.allow_process_control", True):
+        raise HTTPException(status_code=400, detail="管理员已关闭进程控制")
+    server = _require_server(sid)
+    result = await asyncio.to_thread(ssh_pool.kill, server, pid, payload.force, payload.tree)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "kill failed"))
     return {"pid": pid, **result}
 
 
 @app.get("/api/temperatures", dependencies=[Depends(view_dashboard), Depends(server_view)])
-async def temperatures() -> dict:
-    return await asyncio.to_thread(collectors.collect_temperatures, settings.host_root)
+async def temperatures(sid: int = Depends(server_scope)) -> dict:
+    data = hub.service(sid).snapshot
+    return data.get("temperature") or {"sensors": [], "fans": [], "cpu": None, "available": False}
 
 
 # --------------------------------------------------------------------------- #
@@ -168,40 +214,29 @@ async def temperatures() -> dict:
 # --------------------------------------------------------------------------- #
 
 @app.get("/api/gpu", dependencies=[Depends(view_gpu), Depends(server_view)])
-async def gpu_state() -> dict:
-    data = await asyncio.to_thread(metrics.collect_gpu)
-    data["processControlEnabled"] = runtime_config.get_bool(
-        "feature.allow_process_control", True)
-    return data
+async def gpu_state(sid: int = Depends(server_scope)) -> dict:
+    try:
+        return await asyncio.to_thread(hub.service(sid).gpu_state)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from None
 
 
 @app.get("/api/gpu/processes",
          dependencies=[Depends(require_permission("gpu.tasks")), Depends(server_view)])
-async def gpu_processes() -> dict:
-    def _collect() -> dict:
-        # Hidden GPUs must not leak through their processes, so build the index
-        # map from the visible subset only and drop rows from hidden devices.
-        devices = gpu_settings.filter_visible(nvidia.gpus())
-        index_by_uuid = {d["uuid"]: d["index"] for d in devices if d.get("uuid")}
-        allowed = set(index_by_uuid)
-        processes = [p for p in nvidia.processes(index_by_uuid)
-                     if p.get("gpuUuid") in allowed]
-        return {
-            "available": nvidia.available,
-            "reason": nvidia.unavailable_reason,
-            "gpus": [{"index": d["index"], "name": d["name"], "uuid": d["uuid"]} for d in devices],
-            "processes": processes,
-        }
-
-    data = await asyncio.to_thread(_collect)
-    data["processControlEnabled"] = runtime_config.get_bool(
-        "feature.allow_process_control", True)
-    return data
+async def gpu_processes(sid: int = Depends(server_scope)) -> dict:
+    try:
+        return await asyncio.to_thread(hub.service(sid).gpu_processes)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc)[:300]) from None
 
 
 @app.post("/api/gpu/processes/{pid}/kill", dependencies=[Depends(stop_gpu), Depends(server_view)])
-async def kill_gpu_process(pid: int, payload: KillRequest) -> dict:
-    result = await asyncio.to_thread(terminate_process, pid, payload.force, payload.tree)
+async def kill_gpu_process(pid: int, payload: KillRequest,
+                           sid: int = Depends(server_scope)) -> dict:
+    if not runtime_config.get_bool("feature.allow_process_control", True):
+        raise HTTPException(status_code=400, detail="管理员已关闭进程控制")
+    server = _require_server(sid)
+    result = await asyncio.to_thread(ssh_pool.kill, server, pid, payload.force, payload.tree)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "kill failed"))
     return {"pid": pid, **result}
@@ -217,7 +252,7 @@ async def terminal_sessions(user=Depends(use_terminal), _=Depends(server_view)) 
 
     return {
         "enabled": runtime_config.get_bool("feature.terminal_enabled", True),
-        "shell": settings.shell,
+        "shell": "ssh",
         "hostEnabled": runtime_config.get_bool("feature.host_terminal_enabled", False),
         "hostAllowed": "terminal.host" in user_permissions(user),
         "sessions": terminals.list(),
@@ -241,19 +276,27 @@ async def ws_stream(websocket: WebSocket) -> None:
         await websocket.close(code=4403)
         return
 
-    await websocket.accept()
-    queue = metrics.subscribe()
+    raw_server = websocket.query_params.get("serverId")
     try:
-        initial = metrics.snapshot or await asyncio.to_thread(metrics.collect) or metrics.snapshot
+        sid = resolve_server_id(int(raw_server) if raw_server else None)
+    except HTTPException as exc:
+        await websocket.close(code=4404 if exc.status_code == 404 else 4400)
+        return
+
+    service = hub.service(sid)
+    await websocket.accept()
+    queue = service.subscribe()
+    try:
+        initial = service.snapshot or await asyncio.to_thread(service.collect_once) or service.snapshot
         await websocket.send_json({"type": "snapshot", "data": initial})
-        await websocket.send_json({"type": "history", "data": metrics.history()})
+        await websocket.send_json({"type": "history", "data": service.history()})
         while True:
             item = await queue.get()
             await websocket.send_json({"type": "snapshot", "data": item})
     except (WebSocketDisconnect, RuntimeError, ConnectionError):
         pass
     finally:
-        metrics.unsubscribe(queue)
+        service.unsubscribe(queue)
 
 
 @app.websocket("/ws/terminal")
@@ -294,15 +337,41 @@ async def ws_terminal(websocket: WebSocket) -> None:
     if cwd and not Path(cwd).is_dir():
         cwd = None
 
+    raw_server = params.get("serverId")
+    server = None
+    if raw_server:
+        try:
+            server = _require_server(resolve_server_id(int(raw_server)))
+        except (ValueError, HTTPException) as exc:
+            message = getattr(exc, "detail", None) or "服务器不存在"
+            await websocket.send_json({"type": "error", "message": str(message)})
+            await websocket.close(code=4404)
+            return
+
     try:
-        session = terminals.create(
-            asyncio.get_running_loop(), cols, rows, cwd, host=host_mode)
+        if server is not None:
+            # Opening an SSH shell blocks until the connection is established;
+            # keep it off the event loop so other sessions stay responsive.
+            session = await asyncio.to_thread(
+                terminals.create_remote,
+                server, asyncio.get_running_loop(), cols, rows)
+        else:
+            session = await asyncio.to_thread(
+                terminals.create,
+                asyncio.get_running_loop(), cols, rows, cwd, host_mode)
     except RuntimeError as exc:
-        await websocket.send_json({"type": "error", "message": str(exc)})
-        await websocket.close(code=4429)
+        try:
+            await websocket.send_json({"type": "error", "message": str(exc)})
+            await websocket.close(code=4429)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
         return
 
-    await websocket.send_json({"type": "session", "data": session.info()})
+    try:
+        await websocket.send_json({"type": "session", "data": session.info()})
+    except (WebSocketDisconnect, RuntimeError):
+        terminals.remove(session.id)
+        return
 
     async def pump_output() -> None:
         while True:

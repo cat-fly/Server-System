@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import gpu_settings
 from ..db import get_db
-from ..gpu import gpu as nvidia
-from ..models import User
+from ..models import Server, User
+from ..remote_metrics import hub
 from ..security import require_permission
 from ..view_access import require_server_view
 
@@ -23,10 +23,26 @@ class GpuSettingUpdate(BaseModel):
     applicationEnabled: bool | None = None
 
 
+def _server(db: Session, server_id: int) -> Server:
+    server = db.get(Server, server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    return server
+
+
+def _devices(server_id: int) -> list[dict]:
+    try:
+        return hub.service(server_id).gpus()
+    except Exception:  # noqa: BLE001
+        return []
+
+
 @router.get("", dependencies=[Depends(require_server_view)])
-def overview(_: User = Depends(manage_gpu), db: Session = Depends(get_db)) -> dict:
-    devices = nvidia.gpus()
-    saved = gpu_settings.all_settings(db)
+def overview(serverId: int = Query(...), _: User = Depends(manage_gpu),
+             db: Session = Depends(get_db)) -> dict:
+    server = _server(db, serverId)
+    devices = _devices(serverId)
+    saved = gpu_settings.all_settings(db, serverId)
     items = []
     for device in devices:
         setting = saved.get(device["index"], {
@@ -37,24 +53,29 @@ def overview(_: User = Depends(manage_gpu), db: Session = Depends(get_db)) -> di
             "updatedBy": None,
         })
         items.append({**device, **setting})
+    reason = None if devices else (server.last_error or "该服务器未检测到 GPU")
     return {
-        "available": nvidia.available,
-        "reason": nvidia.unavailable_reason,
-        "driver": nvidia.driver_info() if nvidia.available else {},
+        "serverId": serverId,
+        "serverName": server.name,
+        "available": bool(devices),
+        "reason": reason,
+        "driver": {"driverVersion": devices[0].get("driverVersion")} if devices else {},
         "gpus": items,
     }
 
 
 @router.put("/{index}", dependencies=[Depends(require_server_view)])
 def update(index: int, payload: GpuSettingUpdate,
+           serverId: int = Query(...),
            user: User = Depends(manage_gpu),
            db: Session = Depends(get_db)) -> dict:
     if payload.visible is None and payload.applicationEnabled is None:
         raise HTTPException(status_code=400, detail="至少需要修改一个开关")
-    if index not in {device["index"] for device in nvidia.gpus()}:
+    _server(db, serverId)
+    if index not in {device["index"] for device in _devices(serverId)}:
         raise HTTPException(status_code=404, detail=f"GPU {index} 不存在")
     result = gpu_settings.update(
-        db, index,
+        db, serverId, index,
         visible=payload.visible,
         application_enabled=payload.applicationEnabled,
         actor=user.account,

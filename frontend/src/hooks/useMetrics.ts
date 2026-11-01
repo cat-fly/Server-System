@@ -41,7 +41,7 @@ export interface MetricsState {
  * interval; on connect it also replays its in-memory history so charts are
  * populated immediately instead of growing from empty.
  */
-export function useMetrics(active = true): MetricsState {
+export function useMetrics(active = true, serverId?: number | null): MetricsState {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [connected, setConnected] = useState(false);
@@ -50,6 +50,13 @@ export function useMetrics(active = true): MetricsState {
   const socketRef = useRef<WebSocket | null>(null);
   const attemptRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+
+  // Switching servers invalidates everything we know about the previous host.
+  useEffect(() => {
+    setSnapshot(null);
+    setHistory([]);
+    setError(null);
+  }, [serverId]);
 
   const closeSocket = useCallback(() => {
     const socket = socketRef.current;
@@ -74,7 +81,7 @@ export function useMetrics(active = true): MetricsState {
 
     const connect = () => {
       if (disposed) return;
-      const socket = new WebSocket(streamUrl());
+      const socket = new WebSocket(streamUrl(serverId));
       socketRef.current = socket;
 
       socket.onopen = () => {
@@ -128,11 +135,11 @@ export function useMetrics(active = true): MetricsState {
       if (timerRef.current) window.clearTimeout(timerRef.current);
       closeSocket();
     };
-  }, [active, closeSocket]);
+  }, [active, closeSocket, serverId]);
 
   const refresh = useCallback(() => {
-    api.snapshot().then(setSnapshot).catch((err) => setError((err as Error).message));
-  }, []);
+    api.snapshot(serverId).then(setSnapshot).catch((err) => setError((err as Error).message));
+  }, [serverId]);
 
   return { snapshot, history, connected, error, reconnects, refresh };
 }

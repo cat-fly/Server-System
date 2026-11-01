@@ -1,7 +1,7 @@
 import type {
   ApplicationTimeline, AuthStatus, ConfigEntry, Eligibility, FreeSlotResponse, GpuApplication, GpuProcessResponse,
   GpuAdminResponse, GpuState, HistoryPoint, KillResult, ManagedUser, MyGpuOverview, PermissionGroup, PermissionInfo,
-  ProcessResponse, RoleInfo, Snapshot,
+  ProcessResponse, RoleInfo, ServerInfo, ServerOption, ServerTestResult, Snapshot,
 } from './types';
 
 export class ApiError extends Error {
@@ -49,12 +49,19 @@ const put = <T,>(path: string, body?: unknown) =>
   request<T>(path, { method: 'PUT', body: body === undefined ? undefined : JSON.stringify(body) });
 const del = <T,>(path: string) => request<T>(path, { method: 'DELETE' });
 
+/** Appends `serverId` to a query string, skipping it when no server is selected. */
+function withServer(path: string, serverId?: number | null): string {
+  if (!serverId) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}serverId=${serverId}`;
+}
+
 export interface KillOptions {
   force?: boolean;
   tree?: boolean;
 }
 
 export interface ApplicationInput {
+  serverId: number;
   gpuIndex: number;
   startAt: string;
   endAt: string;
@@ -69,6 +76,17 @@ export interface ApplicationPage {
   pageSize: number;
 }
 
+export interface ServerInput {
+  name: string;
+  hostname?: string;
+  ip: string;
+  port?: number;
+  username: string;
+  password?: string;
+  enabled?: boolean;
+  test?: boolean;
+}
+
 export const api = {
   authStatus: () => request<AuthStatus>('/api/auth/status'),
   login: (account: string, password: string) =>
@@ -79,26 +97,41 @@ export const api = {
   changePassword: (payload: { current: string; new: string }) =>
     post<AuthStatus & { ok: boolean }>('/api/auth/password', payload),
 
-  snapshot: () => request<Snapshot>('/api/snapshot'),
-  history: () => request<{ interval: number; points: HistoryPoint[] }>('/api/history'),
+  snapshot: (serverId?: number | null) => request<Snapshot>(withServer('/api/snapshot', serverId)),
+  history: (serverId?: number | null) =>
+    request<{ interval: number; points: HistoryPoint[] }>(withServer('/api/history', serverId)),
 
-  processes: (sort: 'cpu' | 'memory' = 'cpu', limit = 100) =>
-    request<ProcessResponse>(`/api/processes?sort=${sort}&limit=${limit}`),
-  killProcess: (pid: number, options: KillOptions = {}) =>
-    post<KillResult>(`/api/processes/${pid}/kill`, options),
+  processes: (sort: 'cpu' | 'memory' = 'cpu', limit = 100, serverId?: number | null) =>
+    request<ProcessResponse>(withServer(`/api/processes?sort=${sort}&limit=${limit}`, serverId)),
+  killProcess: (pid: number, options: KillOptions = {}, serverId?: number | null) =>
+    post<KillResult>(withServer(`/api/processes/${pid}/kill`, serverId), options),
 
-  gpu: () => request<GpuState & { processControlEnabled: boolean }>('/api/gpu'),
-  gpuProcesses: () => request<GpuProcessResponse>('/api/gpu/processes'),
-  gpuAdmin: () => request<GpuAdminResponse>('/api/gpu/admin'),
+  gpu: (serverId?: number | null) =>
+    request<GpuState & { processControlEnabled: boolean }>(withServer('/api/gpu', serverId)),
+  gpuProcesses: (serverId?: number | null) =>
+    request<GpuProcessResponse>(withServer('/api/gpu/processes', serverId)),
+  gpuAdmin: (serverId?: number | null) =>
+    request<GpuAdminResponse>(withServer('/api/gpu/admin', serverId)),
   updateGpuSetting: (index: number, payload: {
     visible?: boolean; applicationEnabled?: boolean;
-  }) => put<{ gpuIndex: number; visible: boolean; applicationEnabled: boolean;
-    updatedAt: string | null; updatedBy: string | null }>(`/api/gpu/admin/${index}`, payload),
-  killGpuProcess: (pid: number, options: KillOptions = {}) =>
-    post<KillResult>(`/api/gpu/processes/${pid}/kill`, options),
+  }, serverId?: number | null) => put<{ gpuIndex: number; visible: boolean; applicationEnabled: boolean;
+    updatedAt: string | null; updatedBy: string | null }>(
+    withServer(`/api/gpu/admin/${index}`, serverId), payload),
+  killGpuProcess: (pid: number, options: KillOptions = {}, serverId?: number | null) =>
+    post<KillResult>(withServer(`/api/gpu/processes/${pid}/kill`, serverId), options),
 
   terminalSessions: () =>
     request<{ enabled: boolean; shell: string; sessions: unknown[] }>('/api/terminal/sessions'),
+
+  // ---- managed servers ----
+  servers: () => request<{ servers: ServerInfo[] }>('/api/servers'),
+  serverOptions: () => request<{ servers: ServerOption[] }>('/api/servers/options'),
+  createServer: (payload: ServerInput) =>
+    post<{ server: ServerInfo; test: ServerTestResult | null }>('/api/servers', payload),
+  updateServer: (id: number, payload: Partial<ServerInput>) =>
+    put<{ server: ServerInfo }>(`/api/servers/${id}`, payload),
+  deleteServer: (id: number) => del<{ ok: boolean }>(`/api/servers/${id}`),
+  testServer: (id: number) => post<ServerTestResult>(`/api/servers/${id}/test`),
 
   // ---- RBAC ----
   users: () => request<{ users: ManagedUser[] }>('/api/users'),
@@ -124,20 +157,24 @@ export const api = {
     '/api/permissions'),
 
   // ---- GPU applications ----
-  eligibility: () => request<Eligibility>('/api/applications/eligibility'),
-  freeSlots: (gpuIndex: number, days = 14) =>
-    request<FreeSlotResponse>(`/api/applications/free-slots?gpuIndex=${gpuIndex}&days=${days}`),
+  eligibility: (serverId: number) =>
+    request<Eligibility>(withServer('/api/applications/eligibility', serverId)),
+  freeSlots: (gpuIndex: number, days = 14, serverId?: number | null) =>
+    request<FreeSlotResponse>(
+      withServer(`/api/applications/free-slots?gpuIndex=${gpuIndex}&days=${days}`, serverId)),
   myOverview: () => request<MyGpuOverview>('/api/applications/overview'),
-  applications: (scope: 'mine' | 'all' | 'pending' = 'mine', page = 1, pageSize = 10) =>
-    request<ApplicationPage>(
-      `/api/applications?scope=${scope}&page=${page}&pageSize=${pageSize}`),
+  applications: (scope: 'mine' | 'all' | 'pending' = 'mine', page = 1, pageSize = 10,
+    serverId?: number | null) =>
+    request<ApplicationPage>(withServer(
+      `/api/applications?scope=${scope}&page=${page}&pageSize=${pageSize}`, serverId)),
   createApplication: (payload: ApplicationInput) => post<GpuApplication>('/api/applications', payload),
   cancelApplication: (id: number) => post<GpuApplication>(`/api/applications/${id}/cancel`),
   withdrawApplication: (id: number) => post<GpuApplication>(`/api/applications/${id}/withdraw`),
   releaseApplication: (id: number) => post<GpuApplication>(`/api/applications/${id}/release`),
   reviewApplication: (id: number, decision: 'approve' | 'reject', comment: string) =>
     post<GpuApplication>(`/api/applications/${id}/review`, { decision, comment }),
-  timeline: (days = 14) => request<ApplicationTimeline>(`/api/applications/timeline?days=${days}`),
+  timeline: (days = 14, serverId?: number | null) =>
+    request<ApplicationTimeline>(withServer(`/api/applications/timeline?days=${days}`, serverId)),
 
   // ---- config ----
   config: () => request<{ entries: ConfigEntry[]; groups: { group: string; items: ConfigEntry[] }[] }>(
@@ -150,15 +187,21 @@ export const api = {
       `/api/config/${encodeURIComponent(key)}`, { value }),
 };
 
-export function streamUrl(): string {
+export function streamUrl(serverId?: number | null): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${proto}://${window.location.host}/ws/stream`;
+  const query = serverId ? `?serverId=${serverId}` : '';
+  return `${proto}://${window.location.host}/ws/stream${query}`;
 }
 
-export function terminalUrl(cols: number, rows: number, cwd?: string, mode?: 'container' | 'host'): string {
+export function terminalUrl(
+  cols: number,
+  rows: number,
+  serverId?: number | null,
+  mode?: 'container' | 'host',
+): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
   const params = new URLSearchParams({ cols: String(cols), rows: String(rows) });
-  if (cwd) params.set('cwd', cwd);
+  if (serverId) params.set('serverId', String(serverId));
   if (mode === 'host') params.set('mode', 'host');
   return `${proto}://${window.location.host}/ws/terminal?${params.toString()}`;
 }

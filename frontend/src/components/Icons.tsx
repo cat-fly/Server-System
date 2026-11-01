@@ -204,3 +204,9 @@ export const IconChevronRight = ({ size = 16 }: IconProps) => (
     <path d="m9 6 6 6-6 6" />
   </svg>
 );
+
+export const IconChevronDown = ({ size = 14 }: IconProps) => (
+  <svg {...base(size)}>
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);
