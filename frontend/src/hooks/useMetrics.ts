@@ -4,6 +4,22 @@ import type { HistoryPoint, Snapshot } from '../lib/types';
 
 const MAX_POINTS = 900;
 
+/**
+ * Payloads must carry every top-level section. An empty/partial object (for
+ * example a disabled server that cannot be sampled) would crash the pages that
+ * read `snapshot.disk.partitions` and friends, blanking the whole UI.
+ */
+function isSnapshot(value: unknown): value is Snapshot {
+  const snap = value as Record<string, unknown> | null | undefined;
+  return Boolean(snap && typeof snap === 'object'
+    && snap.system && snap.cpu && snap.memory && snap.disk && snap.network && snap.gpu);
+}
+
+function snapshotError(value: unknown): string | null {
+  const reason = (value as { error?: unknown } | null | undefined)?.error;
+  return typeof reason === 'string' && reason ? reason : null;
+}
+
 export function toHistoryPoint(s: Snapshot): HistoryPoint {
   return {
     ts: s.ts,
@@ -102,11 +118,13 @@ export function useMetrics(active = true, serverId?: number | null): MetricsStat
         if (message.type === 'history') {
           setHistory((message.data as HistoryPoint[]) || []);
         } else if (message.type === 'snapshot') {
-          const snap = message.data as Snapshot;
-          if (snap?.error) {
-            setError(snap.error);
+          if (!isSnapshot(message.data)) {
+            // Keep the previous screen and surface the reason instead of throwing.
+            const reason = snapshotError(message.data);
+            if (reason) setError(reason);
             return;
           }
+          const snap = message.data;
           setSnapshot(snap);
           setHistory((prev) => {
             const next = prev.length ? [...prev, toHistoryPoint(snap)] : [toHistoryPoint(snap)];
@@ -138,7 +156,16 @@ export function useMetrics(active = true, serverId?: number | null): MetricsStat
   }, [active, closeSocket, serverId]);
 
   const refresh = useCallback(() => {
-    api.snapshot(serverId).then(setSnapshot).catch((err) => setError((err as Error).message));
+    api.snapshot(serverId)
+      .then((data) => {
+        if (isSnapshot(data)) {
+          setSnapshot(data);
+          setError(null);
+          return;
+        }
+        setError(snapshotError(data) ?? '无法读取服务器数据');
+      })
+      .catch((err) => setError((err as Error).message));
   }, [serverId]);
 
   return { snapshot, history, connected, error, reconnects, refresh };

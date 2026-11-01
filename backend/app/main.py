@@ -135,6 +135,12 @@ def _require_server(server_id: int) -> Server:
     return server
 
 
+def _is_disabled(server_id: int) -> bool:
+    """A disabled server is not sampled, so live endpoints must say why."""
+    server = load_server(server_id)
+    return server is None or not server.enabled
+
+
 @app.get("/api/health")
 async def health() -> dict:
     return {
@@ -151,6 +157,9 @@ async def health() -> dict:
 
 @app.get("/api/snapshot", dependencies=[Depends(view_metrics), Depends(server_view)])
 async def snapshot(sid: int = Depends(server_scope)) -> dict:
+    if _is_disabled(sid):
+        # Keep the shape predictable: an explicit error beats an empty object.
+        return {"ts": time.time(), "error": "该服务器已停用，启用后才能查看实时数据。"}
     service = hub.service(sid)
     data = service.snapshot
     if not data:
@@ -179,9 +188,14 @@ async def system(sid: int = Depends(server_scope)) -> dict:
 async def processes(sort: str = "cpu", limit: int = 100,
                     sid: int = Depends(server_scope)) -> dict:
     limit = max(1, min(500, limit))
+    key = "memory" if sort == "memory" else "cpu"
+    if _is_disabled(sid):
+        return {
+            "sort": key, "limit": limit, "total": 0, "scannedAt": None,
+            "scanSeconds": 0.0, "details": False, "processes": [], "byStatus": {},
+        }
     try:
-        return await asyncio.to_thread(
-            hub.service(sid).processes, "memory" if sort == "memory" else "cpu", limit)
+        return await asyncio.to_thread(hub.service(sid).processes, key, limit)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)[:300]) from None
 
@@ -215,6 +229,15 @@ async def temperatures(sid: int = Depends(server_scope)) -> dict:
 
 @app.get("/api/gpu", dependencies=[Depends(view_gpu), Depends(server_view)])
 async def gpu_state(sid: int = Depends(server_scope)) -> dict:
+    if _is_disabled(sid):
+        return {
+            "available": False,
+            "reason": "该服务器已停用，启用后才能查看 GPU 状态。",
+            "driver": {},
+            "gpus": [],
+            "processControlEnabled": runtime_config.get_bool(
+                "feature.allow_process_control", True),
+        }
     try:
         return await asyncio.to_thread(hub.service(sid).gpu_state)
     except Exception as exc:  # noqa: BLE001
@@ -280,6 +303,27 @@ async def ws_stream(websocket: WebSocket) -> None:
         sid = resolve_server_id(int(raw_server) if raw_server else None)
     except HTTPException as exc:
         await websocket.close(code=4404 if exc.status_code == 404 else 4400)
+        return
+
+    if _is_disabled(sid):
+        # A disabled server has no sampler; send an explicit error instead of an
+        # empty payload, which the UI would try to render as a full snapshot.
+        # The socket stays open so the client does not spin on reconnects.
+        await websocket.accept()
+        await websocket.send_json({
+            "type": "snapshot",
+            "data": {
+                "ts": time.time(),
+                "error": "该服务器已停用，启用后才能查看实时数据。",
+            },
+        })
+        try:
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+        except (WebSocketDisconnect, RuntimeError):
+            pass
         return
 
     service = hub.service(sid)
