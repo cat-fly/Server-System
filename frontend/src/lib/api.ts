@@ -79,10 +79,12 @@ export interface ApplicationPage {
 export interface ServerInput {
   name: string;
   hostname?: string;
-  ip: string;
+  ip?: string;
   port?: number;
-  username: string;
+  username?: string;
   password?: string;
+  /** ssh = 远程 SSH；local = 直接纳管运行本服务的机器（无需 IP/账号/密码） */
+  transport?: 'ssh' | 'local';
   enabled?: boolean;
   test?: boolean;
 }
@@ -124,7 +126,7 @@ export const api = {
     request<{ enabled: boolean; shell: string; sessions: unknown[] }>('/api/terminal/sessions'),
 
   // ---- managed servers ----
-  servers: () => request<{ servers: ServerInfo[] }>('/api/servers'),
+  servers: () => request<{ servers: ServerInfo[]; localSupported?: boolean }>('/api/servers'),
   serverOptions: () => request<{ servers: ServerOption[] }>('/api/servers/options'),
   createServer: (payload: ServerInput) =>
     post<{ server: ServerInfo; test: ServerTestResult | null }>('/api/servers', payload),

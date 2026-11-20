@@ -116,7 +116,7 @@ class User(Base):
 
 
 class Server(Base):
-    """A managed machine reached over SSH."""
+    """A managed machine: reached over SSH, or collected in-process (本机)."""
 
     __tablename__ = "servers"
 
@@ -128,6 +128,8 @@ class Server(Base):
     username: Mapped[str] = mapped_column(String(64))
     # Fernet token: the plaintext password is never stored or returned.
     password_enc: Mapped[str] = mapped_column(Text, default="")
+    # ssh | local - local means "the machine running this service", no SSH.
+    transport: Mapped[str] = mapped_column(String(16), default="ssh")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # online | offline | error | unknown
     last_status: Mapped[str] = mapped_column(String(20), default="unknown")
@@ -144,6 +146,8 @@ class Server(Base):
             "ip": self.ip,
             "port": self.ssh_port,
             "username": self.username,
+            "transport": self.transport or "ssh",
+            "isLocal": (self.transport or "ssh") == "local",
             "enabled": self.enabled,
             "status": self.last_status,
             "error": self.last_error,

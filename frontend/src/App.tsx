@@ -220,7 +220,7 @@ function Shell() {
             options={servers.map((item) => ({
               value: String(item.id),
               label: item.name,
-              hint: `${item.ip}${item.gpuCount > 0 ? ` · GPU×${item.gpuCount}` : ''}${item.enabled ? '' : ' · 已停用'}`,
+              hint: `${item.isLocal ? '本机' : item.ip}${item.gpuCount > 0 ? ` · GPU×${item.gpuCount}` : ''}${item.enabled ? '' : ' · 已停用'}`,
               dot: item.status === 'online' ? 'ok' : item.status === 'error' ? 'crit' : '',
             }))}
             onChange={(value) => selectServer(Number(value))}

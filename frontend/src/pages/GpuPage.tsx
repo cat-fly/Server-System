@@ -172,7 +172,7 @@ export default function GpuPage({
         <div>
           <h1>GPU 看板</h1>
           <p>
-            {server ? `${server.name} · ${server.ip} · ` : ''}
+            {server ? `${server.name} · ${server.isLocal ? '本机' : server.ip} · ` : ''}
             {gpuState?.available
               ? `驱动 ${gpuState.driver.driverVersion ?? '—'} · CUDA ${gpuState.driver.cudaVersion ?? '—'} · ${devices.length} 张卡`
               : gpuState?.reason ?? 'nvidia-smi 不可用'}

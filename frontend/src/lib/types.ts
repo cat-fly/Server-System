@@ -286,6 +286,9 @@ export interface ServerOption {
   name: string;
   hostname: string;
   ip: string;
+  /** ssh = 远程 SSH；local = 直接纳管运行本服务的机器 */
+  transport?: 'ssh' | 'local';
+  isLocal?: boolean;
   enabled: boolean;
   status: 'online' | 'offline' | 'error' | 'unknown';
   gpuCount: number;
@@ -298,6 +301,8 @@ export interface ServerInfo {
   ip: string;
   port: number;
   username: string;
+  transport?: 'ssh' | 'local';
+  isLocal?: boolean;
   enabled: boolean;
   status: 'online' | 'offline' | 'error' | 'unknown';
   error: string | null;

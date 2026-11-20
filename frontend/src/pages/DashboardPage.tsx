@@ -103,7 +103,7 @@ export default function DashboardPage({
         <div>
           <h1>服务器看板</h1>
           <p>
-            {server ? `${server.name} · ${server.ip} · ` : ''}
+            {server ? `${server.name} · ${server.isLocal ? '本机' : server.ip} · ` : ''}
             {system.platformDetail} · 采样间隔 {snapshot.interval?.toFixed(1)}s ·
             更新于 {new Date(snapshot.ts * 1000).toLocaleTimeString('zh-CN', { hour12: false })}
           </p>

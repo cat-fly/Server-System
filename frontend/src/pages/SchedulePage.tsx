@@ -195,7 +195,9 @@ export default function SchedulePage({
         <div>
           <h1>GPU 排期</h1>
           <p>
-            {server ? `当前服务器：${server.name}（${server.ip}）。` : ''}
+            {server
+              ? `当前服务器：${server.name}${server.isLocal ? '（本机）' : `（${server.ip}）`}。`
+              : ''}
             查看每张显卡的占用时间轴，避开他人已通过的时段再提交申请。
           </p>
         </div>

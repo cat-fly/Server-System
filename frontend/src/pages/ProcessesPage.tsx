@@ -117,7 +117,7 @@ export default function ProcessesPage({
         <div>
           <h1>进程管理</h1>
           <p>
-            {server ? `${server.name} · ${server.ip} · ` : ''}
+            {server ? `${server.name} · ${server.isLocal ? '本机' : server.ip} · ` : ''}
             共 {formatNumber(total)} 个进程 · 每 {(scanInterval / 1000).toFixed(0)}s 全量扫描
             {scanSeconds > 0 && ` · 单次耗时 ${(scanSeconds * 1000).toFixed(0)} ms`}
             {scannedAt && ` · 上次 ${formatClock(scannedAt)}`}

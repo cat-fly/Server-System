@@ -587,7 +587,9 @@ export default function ApplicationsPage({
         <div>
           <h1>GPU 使用申请</h1>
           <p>
-            {server ? `当前服务器：${server.name}（${server.ip}）。` : ''}
+            {server
+              ? `当前服务器：${server.name}${server.isLocal ? '（本机）' : `（${server.ip}）`}。`
+              : ''}
             单次最长 {maxDays} 天；{multiGpu ? '同一张显卡同一时间只能有一条有效申请' : '申请时间不可重叠'}。
             {multiServer ? '不同服务器可同时申请与使用' : '同一时间只能在一台服务器上持有申请'}
             {multiGpu ? '，同一服务器可同时申请多张 GPU。' : '，每台服务器同一时间仅保留一条申请。'}

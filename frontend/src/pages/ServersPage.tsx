@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { IconPlus, IconRefresh, IconServer } from '../components/Icons';
+import { Select } from '../components/Select';
 import { Chip, Empty, Panel } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import type { ServerInfo, ServerTestResult } from '../lib/types';
 
+type Transport = 'ssh' | 'local';
+
 interface ServerForm {
   id: number | null;
   name: string;
   hostname: string;
+  transport: Transport;
   ip: string;
   port: number;
   username: string;
@@ -22,6 +26,7 @@ const EMPTY_FORM: ServerForm = {
   id: null,
   name: '',
   hostname: '',
+  transport: 'ssh',
   ip: '',
   port: 22,
   username: 'root',
@@ -47,6 +52,7 @@ export default function ServersPage({
 }: { onChange?: () => void; onOpen?: (id: number) => void }) {
   const toast = useToast();
   const [servers, setServers] = useState<ServerInfo[]>([]);
+  const [localSupported, setLocalSupported] = useState(true);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<ServerForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -59,6 +65,7 @@ export default function ServersPage({
     try {
       const data = await api.servers();
       setServers(data.servers);
+      setLocalSupported(data.localSupported ?? true);
     } catch (err) {
       toast({ tone: 'err', title: '加载服务器列表失败', message: (err as Error).message });
     } finally {
@@ -78,6 +85,7 @@ export default function ServersPage({
       id: server.id,
       name: server.name,
       hostname: server.hostname,
+      transport: server.transport ?? 'ssh',
       ip: server.ip,
       port: server.port,
       username: server.username,
@@ -110,13 +118,20 @@ export default function ServersPage({
 
   const save = async () => {
     if (!form) return;
-    if (!form.name.trim() || !form.ip.trim() || !form.username.trim()) {
-      setFormError('服务器名称、IP 与 SSH 用户名不能为空');
+    const isLocal = form.transport === 'local';
+    if (!form.name.trim()) {
+      setFormError('服务器名称不能为空');
       return;
     }
-    if (form.id === null && !form.password) {
-      setFormError('请填写 SSH 登录密码');
-      return;
+    if (!isLocal) {
+      if (!form.ip.trim() || !form.username.trim()) {
+        setFormError('服务器名称、IP 与 SSH 用户名不能为空');
+        return;
+      }
+      if (form.id === null && !form.password) {
+        setFormError('请填写 SSH 登录密码');
+        return;
+      }
     }
     setBusy(true);
     setFormError(null);
@@ -125,10 +140,11 @@ export default function ServersPage({
         const created = await api.createServer({
           name: form.name.trim(),
           hostname: form.hostname.trim(),
-          ip: form.ip.trim(),
-          port: Number(form.port) || 22,
-          username: form.username.trim(),
-          password: form.password,
+          transport: form.transport,
+          ip: isLocal ? undefined : form.ip.trim(),
+          port: isLocal ? undefined : Number(form.port) || 22,
+          username: isLocal ? undefined : form.username.trim(),
+          password: isLocal ? undefined : form.password,
           enabled: form.enabled,
           test: form.test,
         });
@@ -138,10 +154,11 @@ export default function ServersPage({
         await api.updateServer(form.id, {
           name: form.name.trim(),
           hostname: form.hostname.trim(),
-          ip: form.ip.trim(),
-          port: Number(form.port) || 22,
-          username: form.username.trim(),
-          password: form.password || undefined,
+          transport: form.transport,
+          ip: isLocal ? undefined : form.ip.trim(),
+          port: isLocal ? undefined : Number(form.port) || 22,
+          username: isLocal ? undefined : form.username.trim(),
+          password: isLocal ? undefined : (form.password || undefined),
           enabled: form.enabled,
         });
         toast({ tone: 'ok', title: `已保存服务器 ${form.name.trim()}` });
@@ -191,7 +208,7 @@ export default function ServersPage({
       <div className="page-head">
         <div>
           <h1>服务器管理</h1>
-          <p>通过 SSH 接入多台服务器，系统会自动采集指标并管理每台机器上的 GPU 分配。</p>
+          <p>通过 SSH 接入多台服务器，或直接纳管本机；系统会自动采集指标并管理每台机器上的 GPU 分配。</p>
         </div>
         <div className="flex1" />
         <button className="btn" onClick={load}><IconRefresh /> 刷新</button>
@@ -225,13 +242,16 @@ export default function ServersPage({
                       <td className="num muted">{server.id}</td>
                       <td>
                         {server.name}
+                        {server.isLocal && <span className="tag">本机</span>}
                         {!server.enabled && <span className="tag">已停用</span>}
                       </td>
                       <td className="mono">{server.hostname || '—'}</td>
-                      <td className="mono">{server.ip}:{server.port}</td>
                       <td className="mono">
-                        {server.username}
-                        {server.username !== 'root' && (
+                        {server.isLocal ? '本机（免 SSH）' : `${server.ip}:${server.port}`}
+                      </td>
+                      <td className="mono">
+                        {server.isLocal ? '—' : server.username}
+                        {!server.isLocal && server.username !== 'root' && (
                           <span className="tag" title="非 root 账号：终止其它用户的进程需要免密 sudo">非 root</span>
                         )}
                       </td>
@@ -247,7 +267,9 @@ export default function ServersPage({
                           </button>
                           <button className="btn sm" disabled={testing === server.id}
                             onClick={() => test(server)}>
-                            {testing === server.id ? '测试中…' : '测试连接'}
+                            {testing === server.id
+                              ? '检测中…'
+                              : server.isLocal ? '检测本机' : '测试连接'}
                           </button>
                           <button className="btn sm" onClick={() => openEdit(server)}>编辑</button>
                           <button className="btn sm danger" onClick={() => {
@@ -268,6 +290,7 @@ export default function ServersPage({
       <Panel title="接入说明">
         <ul className="mygpu-notice">
           <li>系统通过 SSH 以配置的账号登录服务器，并在 <code>/tmp/ssm-agent.py</code> 上传只依赖 python3 标准库的采集脚本。</li>
+          <li>同一台正在运行本服务的机器可以选择「本机接入」：不经过 SSH，直接用同一套采集脚本在本机执行，指标、进程、GPU 与终端都无需额外配置 sshd。</li>
           <li>建议使用 root 账号或具备免密 sudo 权限的账号，这样才能读取全部进程并能终止任务。</li>
           <li>目标服务器需要安装 python3；GPU 指标依赖 nvidia-smi，未安装时 GPU 相关功能会自动降级。</li>
           <li>SSH 密码使用服务端密钥加密存储，接口只返回是否已设置密码，不会回显明文。</li>
@@ -282,7 +305,9 @@ export default function ServersPage({
               <div className="modal-icon"><IconServer size={18} /></div>
               <div>
                 <h2>{form.id === null ? '添加服务器' : `编辑服务器 · ${form.name}`}</h2>
-                <p>填写 SSH 连接信息，系统会用它采集指标并管理 GPU</p>
+                <p>{form.transport === 'local'
+                  ? '直接纳管运行本服务的机器，指标 / 进程 / GPU / 终端均在本机执行'
+                  : '填写 SSH 连接信息，系统会用它采集指标并管理 GPU'}</p>
               </div>
             </div>
             <div className="modal-body">
@@ -293,37 +318,70 @@ export default function ServersPage({
                     onChange={(e) => setForm({ ...form, name: e.target.value })} />
                 </label>
                 <label className="field">
-                  <span>主机名（可选）</span>
-                  <input className="text" value={form.hostname} placeholder="留空则自动获取"
-                    onChange={(e) => setForm({ ...form, hostname: e.target.value })} />
+                  <span>连接方式</span>
+                  <Select
+                    value={form.transport}
+                    ariaLabel="连接方式"
+                    options={[
+                      { value: 'ssh', label: 'SSH 接入', hint: '远程服务器，填写 IP 与账号' },
+                      {
+                        value: 'local',
+                        label: '本机接入',
+                        hint: localSupported ? '直接纳管本服务所在机器，无需 SSH' : '仅 Linux 部署环境可用',
+                        disabled: !localSupported,
+                      },
+                    ]}
+                    onChange={(value) => setForm({
+                      ...form,
+                      transport: value === 'local' ? 'local' : 'ssh',
+                    })}
+                  />
                 </label>
               </div>
-              <div className="form-grid">
-                <label className="field">
-                  <span>IP / 域名</span>
-                  <input className="text mono" value={form.ip} placeholder="192.168.1.10"
-                    onChange={(e) => setForm({ ...form, ip: e.target.value })} />
-                </label>
-                <label className="field">
-                  <span>SSH 端口</span>
-                  <input className="text" type="number" min={1} max={65535} value={form.port}
-                    onChange={(e) => setForm({ ...form, port: Number(e.target.value) })} />
-                </label>
-              </div>
-              <div className="form-grid">
-                <label className="field">
-                  <span>SSH 用户名</span>
-                  <input className="text mono" value={form.username} placeholder="root"
-                    onChange={(e) => setForm({ ...form, username: e.target.value })} />
-                </label>
-                <label className="field">
-                  <span>SSH 密码{form.id === null ? '' : '（留空不修改）'}</span>
-                  <input className="text" type="password" value={form.password}
-                    autoComplete="new-password"
-                    placeholder={form.id === null ? '登录密码' : '留空则保持原密码'}
-                    onChange={(e) => setForm({ ...form, password: e.target.value })} />
-                </label>
-              </div>
+
+              {form.transport === 'local' ? (
+                <div className="alert info">
+                  将直接把运行本服务的机器纳入管理：指标、进程、GPU、终端都在本机直接执行，
+                  不需要 SSH 账号或密码。本机接入只能添加一台，且需要 Linux 环境（采集依赖 /proc）。
+                </div>
+              ) : (
+                <>
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>主机名（可选）</span>
+                      <input className="text" value={form.hostname} placeholder="留空则自动获取"
+                        onChange={(e) => setForm({ ...form, hostname: e.target.value })} />
+                    </label>
+                    <label className="field">
+                      <span>IP / 域名</span>
+                      <input className="text mono" value={form.ip} placeholder="192.168.1.10"
+                        onChange={(e) => setForm({ ...form, ip: e.target.value })} />
+                    </label>
+                  </div>
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>SSH 端口</span>
+                      <input className="text" type="number" min={1} max={65535} value={form.port}
+                        onChange={(e) => setForm({ ...form, port: Number(e.target.value) })} />
+                    </label>
+                    <label className="field">
+                      <span>SSH 用户名</span>
+                      <input className="text mono" value={form.username} placeholder="root"
+                        onChange={(e) => setForm({ ...form, username: e.target.value })} />
+                    </label>
+                  </div>
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>SSH 密码{form.id === null ? '' : '（留空不修改）'}</span>
+                      <input className="text" type="password" value={form.password}
+                        autoComplete="new-password"
+                        placeholder={form.id === null ? '登录密码' : '留空则保持原密码'}
+                        onChange={(e) => setForm({ ...form, password: e.target.value })} />
+                    </label>
+                  </div>
+                </>
+              )}
+
               <div className="form-grid">
                 <label className="field">
                   <span>启用状态</span>
@@ -339,7 +397,7 @@ export default function ServersPage({
                     <label className="check switch-row">
                       <input type="checkbox" checked={form.test}
                         onChange={(e) => setForm({ ...form, test: e.target.checked })} />
-                      创建后立即测试 SSH 连接
+                      {form.transport === 'local' ? '创建后立即检测本机环境' : '创建后立即测试 SSH 连接'}
                     </label>
                   </label>
                 )}
@@ -362,8 +420,11 @@ export default function ServersPage({
         description="删除后该服务器的监控数据与 GPU 申请记录将一并移除，且无法恢复。"
         fields={removing ? [
           { label: '名称', value: removing.name },
-          { label: '地址', value: `${removing.ip}:${removing.port}` },
-          { label: 'SSH 账号', value: removing.username },
+          {
+            label: '地址',
+            value: removing.isLocal ? '本机（免 SSH）' : `${removing.ip}:${removing.port}`,
+          },
+          { label: 'SSH 账号', value: removing.isLocal ? '—' : removing.username },
         ] : []}
         confirmText="确认删除"
         busy={busy}

@@ -24,6 +24,7 @@ jwt_secret.key
 # Env & editors
 .env
 .env.local
+docker-compose.override.yml
 .vscode/
 .idea/
 .DS_Store

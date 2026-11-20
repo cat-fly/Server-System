@@ -52,20 +52,25 @@ def _migrate() -> None:
     from sqlalchemy import inspect, text
 
     inspector = inspect(engine)
-    if "gpu_applications" not in inspector.get_table_names():
-        return
-    columns = {column["name"] for column in inspector.get_columns("gpu_applications")}
-    additions = {
-        "withdrawn_at": "TIMESTAMP",
-        "released_at": "TIMESTAMP",
-        "server_id": "INTEGER",
+    tables = set(inspector.get_table_names())
+    additions: dict[str, dict[str, str]] = {
+        "gpu_applications": {
+            "withdrawn_at": "TIMESTAMP",
+            "released_at": "TIMESTAMP",
+            "server_id": "INTEGER",
+        },
+        # 本机接入：local 表示直接采集运行本服务的机器，不走 SSH。
+        "servers": {"transport": "VARCHAR(16) NOT NULL DEFAULT 'ssh'"},
     }
     with engine.begin() as connection:
-        for name, column_type in additions.items():
-            if name not in columns:
-                connection.execute(
-                    text(f"ALTER TABLE gpu_applications ADD COLUMN {name} {column_type}"))
-                log.info("migrated gpu_applications: added %s", name)
+        for table, columns in additions.items():
+            if table not in tables:
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    log.info("migrated %s: added %s", table, name)
 
 
 def init_db() -> None:

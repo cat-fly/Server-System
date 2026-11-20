@@ -17,8 +17,10 @@ services:
     container_name: server-system
     restart: unless-stopped
 
-    # 所有服务器（含本机）的指标采集、进程与 GPU 管理、终端都通过 SSH 在远端执行，
-    # 容器本身不需要宿主机 PID / 特权命名空间。
+    # 远程服务器的采集与管理通过 SSH 完成；「本机接入」直接在本容器内执行，不需要 SSH。
+    # 若用「本机接入」纳管这台 Docker 宿主机，并希望进程列表是宿主机视角，
+    # 可取消下一行注释（共享宿主机 PID 命名空间；CPU/内存/磁盘/网络本身已是宿主机维度）。
+    # pid: "host"
     ports:
       - "${SSM_PORT:-8000}:8000"
 

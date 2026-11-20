@@ -27,7 +27,7 @@ from .routers import gpu_admin as gpu_admin_router
 from .routers import servers as servers_router
 from .routers import users as users_router
 from .security import authenticate_ws, require_any, require_permission, user_permissions
-from .ssh import ssh_pool
+from .ssh import is_local, ssh_pool
 
 __version__ = "3.0.0"
 STARTED_AT = time.time()
@@ -422,11 +422,17 @@ async def ws_terminal(websocket: WebSocket) -> None:
             await websocket.close(code=4404)
             return
         try:
-            # Opening an SSH shell blocks until the connection is established;
-            # keep it off the event loop so other sessions stay responsive.
-            session = await asyncio.to_thread(
-                terminals.create_remote,
-                server, asyncio.get_running_loop(), cols, rows, user.id)
+            if is_local(server):
+                # 本机服务器：直接开本地 PTY，不经过 SSH。
+                session = await asyncio.to_thread(
+                    terminals.create,
+                    asyncio.get_running_loop(), cols, rows, cwd, user.id, server.id)
+            else:
+                # Opening an SSH shell blocks until the connection is established;
+                # keep it off the event loop so other sessions stay responsive.
+                session = await asyncio.to_thread(
+                    terminals.create_remote,
+                    server, asyncio.get_running_loop(), cols, rows, user.id)
         except RuntimeError as exc:
             try:
                 await websocket.send_json({"type": "error", "message": str(exc)})

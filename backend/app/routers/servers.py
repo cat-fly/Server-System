@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import getpass
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -12,7 +13,7 @@ from ..db import get_db
 from ..models import Server, utcnow
 from ..remote_metrics import hub, load_server
 from ..security import get_current_user, require_permission
-from ..ssh import encrypt_password, ssh_pool
+from ..ssh import encrypt_password, local_supported, ssh_pool
 
 router = APIRouter(prefix="/api/servers", tags=["servers"])
 
@@ -22,10 +23,12 @@ manage_servers = require_permission("server.manage")
 class ServerCreate(BaseModel):
     name: str
     hostname: str = ""
-    ip: str
+    ip: str = ""
     port: int = 22
-    username: str
+    username: str = ""
     password: str = ""
+    # ssh = 远程 SSH 接入；local = 直接纳管运行本服务的机器
+    transport: str = "ssh"
     enabled: bool = True
     test: bool = True
 
@@ -37,6 +40,7 @@ class ServerUpdate(BaseModel):
     port: int | None = None
     username: str | None = None
     password: str | None = None
+    transport: str | None = None
     enabled: bool | None = None
 
 
@@ -99,6 +103,8 @@ def server_options(_=Depends(get_current_user), db: Session = Depends(get_db)) -
             "name": row.name,
             "hostname": row.hostname or row.ip,
             "ip": row.ip,
+            "transport": row.transport or "ssh",
+            "isLocal": (row.transport or "ssh") == "local",
             "enabled": row.enabled,
             "status": row.last_status,
             "gpuCount": _gpu_count(row.id),
@@ -109,30 +115,68 @@ def server_options(_=Depends(get_current_user), db: Session = Depends(get_db)) -
 @router.get("")
 def list_servers(_=Depends(manage_servers), db: Session = Depends(get_db)) -> dict:
     rows = db.query(Server).order_by(Server.id).all()
-    return {"servers": [row.to_dict(_gpu_count(row.id)) for row in rows]}
+    return {
+        "servers": [row.to_dict(_gpu_count(row.id)) for row in rows],
+        # 本机模式依赖 /proc，仅在 Linux 部署环境可用
+        "localSupported": local_supported(),
+    }
+
+
+def _validate_transport(value: str | None) -> str:
+    transport = (value or "ssh").strip().lower()
+    if transport not in {"ssh", "local"}:
+        raise HTTPException(status_code=400, detail="连接方式只能是 ssh 或 local")
+    if transport == "local" and not local_supported():
+        raise HTTPException(
+            status_code=400,
+            detail="本机接入仅在 Linux 部署环境可用（采集依赖 /proc）；当前运行环境请使用 SSH 方式",
+        )
+    return transport
+
+
+def _local_defaults() -> tuple[str, str, int]:
+    """Placeholder connection values for a local server (never used to connect)."""
+    try:
+        user = getpass.getuser() or "local"
+    except Exception:  # noqa: BLE001 - getpass can fail in minimal containers
+        user = "local"
+    return "127.0.0.1", user, 22
 
 
 @router.post("")
 async def create_server(payload: ServerCreate, _=Depends(manage_servers),
                         db: Session = Depends(get_db)) -> dict:
     name = _clean_text(payload.name, 80)
+    transport = _validate_transport(payload.transport)
     ip = _clean_text(payload.ip, 160)
     username = _clean_text(payload.username, 64)
-    if not name or not ip or not username:
-        raise HTTPException(status_code=400, detail="服务器名称、IP 和用户名不能为空")
-    if not 1 <= int(payload.port) <= 65535:
-        raise HTTPException(status_code=400, detail="SSH 端口需在 1-65535 之间")
+    if not name:
+        raise HTTPException(status_code=400, detail="服务器名称不能为空")
     if db.query(Server).filter(Server.name == name).first():
         raise HTTPException(status_code=409, detail="服务器名称已存在")
-    if not payload.password:
-        raise HTTPException(status_code=400, detail="请填写 SSH 密码")
+    if transport == "local":
+        existing_local = db.query(Server).filter(Server.transport == "local").first()
+        if existing_local is not None:
+            raise HTTPException(status_code=409, detail="已存在本机服务器，只能添加一台")
+        ip, username, port = _local_defaults()
+        password_enc = ""
+    else:
+        if not ip or not username:
+            raise HTTPException(status_code=400, detail="服务器名称、IP 和用户名不能为空")
+        if not 1 <= int(payload.port) <= 65535:
+            raise HTTPException(status_code=400, detail="SSH 端口需在 1-65535 之间")
+        if not payload.password:
+            raise HTTPException(status_code=400, detail="请填写 SSH 密码")
+        port = int(payload.port)
+        password_enc = encrypt_password(payload.password)
     server = Server(
         name=name,
         hostname=_clean_text(payload.hostname, 160),
         ip=ip,
-        ssh_port=int(payload.port),
+        ssh_port=port,
         username=username,
-        password_enc=encrypt_password(payload.password),
+        password_enc=password_enc,
+        transport=transport,
         enabled=bool(payload.enabled),
     )
     db.add(server)
@@ -164,21 +208,35 @@ async def update_server(server_id: int, payload: ServerUpdate, _=Depends(manage_
         server.name = name
     if payload.hostname is not None:
         server.hostname = _clean_text(payload.hostname, 160)
-    if payload.ip is not None:
+    if payload.transport is not None:
+        transport = _validate_transport(payload.transport)
+        if transport != (server.transport or "ssh"):
+            if transport == "local":
+                other = (db.query(Server)
+                         .filter(Server.transport == "local", Server.id != server_id)
+                         .first())
+                if other is not None:
+                    raise HTTPException(status_code=409, detail="已存在本机服务器，只能添加一台")
+                server.ip, server.username, server.ssh_port = _local_defaults()
+                server.password_enc = ""
+            server.transport = transport
+    # Local servers have no real connection settings; ignore those fields.
+    is_local_now = (server.transport or "ssh") == "local"
+    if payload.ip is not None and not is_local_now:
         ip = _clean_text(payload.ip, 160)
         if not ip:
             raise HTTPException(status_code=400, detail="IP 不能为空")
         server.ip = ip
-    if payload.port is not None:
+    if payload.port is not None and not is_local_now:
         if not 1 <= int(payload.port) <= 65535:
             raise HTTPException(status_code=400, detail="SSH 端口需在 1-65535 之间")
         server.ssh_port = int(payload.port)
-    if payload.username is not None:
+    if payload.username is not None and not is_local_now:
         username = _clean_text(payload.username, 64)
         if not username:
             raise HTTPException(status_code=400, detail="用户名不能为空")
         server.username = username
-    if payload.password:
+    if payload.password and not is_local_now:
         server.password_enc = encrypt_password(payload.password)
     if payload.enabled is not None:
         server.enabled = bool(payload.enabled)

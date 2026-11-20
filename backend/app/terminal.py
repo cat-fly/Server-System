@@ -39,11 +39,13 @@ _SCROLLBACK_LIMIT = 512 * 1024
 class TerminalSession:
     def __init__(self, session_id: str, command: list[str], cwd: str | None,
                  cols: int, rows: int, loop: asyncio.AbstractEventLoop,
-                 owner_id: int | None = None) -> None:
+                 owner_id: int | None = None, server_id: int | None = None) -> None:
         self.id = session_id
         self.command = command
         self.cwd = cwd
         self.owner_id = owner_id
+        # Set for "本机" servers so re-attach can validate the machine too.
+        self.server_id = server_id
         self.cols = cols
         self.rows = rows
         self.created_at = time.time()
@@ -221,6 +223,7 @@ class TerminalSession:
             "cols": self.cols,
             "rows": self.rows,
             "createdAt": self.created_at,
+            "serverId": self.server_id,
             "alive": self.alive,
             "exitCode": self.exit_code,
         }
@@ -385,7 +388,8 @@ class TerminalManager:
 
     def create(self, loop: asyncio.AbstractEventLoop, cols: int = 80, rows: int = 24,
                cwd: str | None = None,
-               owner_id: int | None = None) -> TerminalSession:
+               owner_id: int | None = None,
+               server_id: int | None = None) -> TerminalSession:
         from . import runtime_config
 
         limit = runtime_config.get_int(
@@ -397,7 +401,8 @@ class TerminalManager:
                 raise RuntimeError(f"terminal session limit reached ({limit})")
             session = TerminalSession(uuid.uuid4().hex[:12], command,
                                       cwd or os.getcwd(),
-                                      cols, rows, loop, owner_id=owner_id)
+                                      cols, rows, loop,
+                                      owner_id=owner_id, server_id=server_id)
             self._sessions[session.id] = session
             return session
 

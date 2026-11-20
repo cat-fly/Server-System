@@ -198,7 +198,11 @@ export default function TerminalPage({
     <>
       <div className="term-toolbar">
         <span className="chip info mono">{auth.shell || 'shell'}</span>
-        {server && <span className="chip mono" title={server.ip}>SSH · {server.name}</span>}
+        {server && (
+          <span className="chip mono" title={server.isLocal ? '本机终端' : server.ip}>
+            {server.isLocal ? '本机' : 'SSH'} · {server.name}
+          </span>
+        )}
         {currentStatus?.session && (
           <span className="chip mono" title="工作目录">{currentStatus.session.cwd}</span>
         )}
