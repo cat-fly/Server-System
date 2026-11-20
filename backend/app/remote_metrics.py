@@ -40,7 +40,9 @@ class RemoteMetricsService:
     def __init__(self, server_id: int) -> None:
         self.server_id = server_id
         self._snapshot: dict = {}
-        self._history: deque[dict] = deque(maxlen=settings.history_size)
+        # 以运行时配置为准，配置修改后新建的服务也能拿到正确容量。
+        self._history: deque[dict] = deque(
+            maxlen=runtime_config.get_int("monitor.history_size", settings.history_size))
         self._subscribers: set[asyncio.Queue] = set()
         self._task: asyncio.Task | None = None
         self._lock = threading.Lock()
@@ -124,6 +126,8 @@ class RemoteMetricsService:
         data["collectSeconds"] = round(time.monotonic() - started, 3)
         data["environment"] = {
             "hostRoot": None,
+            "historySize": runtime_config.get_int(
+                "monitor.history_size", settings.history_size),
             "refreshInterval": runtime_config.get_float(
                 "monitor.refresh_interval", settings.refresh_interval),
             "processInterval": runtime_config.get_float(

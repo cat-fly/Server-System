@@ -273,6 +273,7 @@ export interface GpuProcessResponse {
 
 export interface Environment {
   hostRoot: string | null;
+  historySize: number;
   refreshInterval: number;
   processInterval: number;
   terminalEnabled: boolean;

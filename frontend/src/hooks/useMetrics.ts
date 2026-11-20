@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, streamUrl } from '../lib/api';
 import type { HistoryPoint, Snapshot } from '../lib/types';
 
+// 兜底上限；实际以快照 environment.historySize（配置管理中的历史采样点数）为准。
 const MAX_POINTS = 900;
 
 /**
@@ -22,7 +23,8 @@ function snapshotError(value: unknown): string | null {
 
 export function toHistoryPoint(s: Snapshot): HistoryPoint {
   return {
-    ts: s.ts,
+    // 与服务端 _history_point 一致保留两位小数，便于按时间戳去重。
+    ts: Math.round(s.ts * 100) / 100,
     cpu: s.cpu.percent,
     mem: s.memory.virtual.percent,
     swap: s.memory.swap.percent,
@@ -66,6 +68,7 @@ export function useMetrics(active = true, serverId?: number | null): MetricsStat
   const socketRef = useRef<WebSocket | null>(null);
   const attemptRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const maxPointsRef = useRef(MAX_POINTS);
 
   // Switching servers invalidates everything we know about the previous host.
   useEffect(() => {
@@ -116,7 +119,9 @@ export function useMetrics(active = true, serverId?: number | null): MetricsStat
           return;
         }
         if (message.type === 'history') {
-          setHistory((message.data as HistoryPoint[]) || []);
+          const points = (message.data as HistoryPoint[]) || [];
+          const cap = maxPointsRef.current;
+          setHistory(points.length > cap ? points.slice(points.length - cap) : points);
         } else if (message.type === 'snapshot') {
           if (!isSnapshot(message.data)) {
             // Keep the previous screen and surface the reason instead of throwing.
@@ -126,9 +131,17 @@ export function useMetrics(active = true, serverId?: number | null): MetricsStat
           }
           const snap = message.data;
           setSnapshot(snap);
+          const size = snap.environment?.historySize;
+          if (typeof size === 'number' && size >= 1) maxPointsRef.current = Math.floor(size);
+          const point = toHistoryPoint(snap);
           setHistory((prev) => {
-            const next = prev.length ? [...prev, toHistoryPoint(snap)] : [toHistoryPoint(snap)];
-            return next.length > MAX_POINTS ? next.slice(next.length - MAX_POINTS) : next;
+            // 重连/订阅边界可能重复推送最后一个采样点：同时间戳替换而非累加。
+            const base = prev.length && prev[prev.length - 1].ts === point.ts
+              ? prev.slice(0, -1)
+              : prev;
+            const next = [...base, point];
+            const cap = maxPointsRef.current;
+            return next.length > cap ? next.slice(next.length - cap) : next;
           });
         }
       };
