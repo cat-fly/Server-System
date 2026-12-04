@@ -98,6 +98,9 @@ export const api = {
     put<AuthStatus & { ok: boolean }>('/api/auth/profile', payload),
   changePassword: (payload: { current: string; new: string }) =>
     post<AuthStatus & { ok: boolean }>('/api/auth/password', payload),
+  /** 合并保存当前用户的界面偏好；值为 null 表示删除该偏好项。 */
+  updatePrefs: (patch: Record<string, unknown>) =>
+    put<{ ok: boolean; prefs: Record<string, unknown> }>('/api/auth/prefs', patch),
 
   snapshot: (serverId?: number | null) => request<Snapshot>(withServer('/api/snapshot', serverId)),
   history: (serverId?: number | null) =>
@@ -175,6 +178,7 @@ export const api = {
   releaseApplication: (id: number) => post<GpuApplication>(`/api/applications/${id}/release`),
   reviewApplication: (id: number, decision: 'approve' | 'reject', comment: string) =>
     post<GpuApplication>(`/api/applications/${id}/review`, { decision, comment }),
+  deleteApplication: (id: number) => del<{ ok: boolean; id: number }>(`/api/applications/${id}`),
   timeline: (days = 14, serverId?: number | null) =>
     request<ApplicationTimeline>(withServer(`/api/applications/timeline?days=${days}`, serverId)),
 

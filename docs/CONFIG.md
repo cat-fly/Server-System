@@ -76,7 +76,7 @@
 
 | 分组 | 权限 |
 | --- | --- |
-| 页面 | `dashboard.view`、`gpu.view`、`process.view`、`terminal.use`、`application.create`、`application.review`、`application.view.all`、`user.manage`、`role.manage`、`config.manage`、`server.manage` |
+| 页面 | `dashboard.view`、`gpu.view`、`process.view`、`terminal.use`、`application.create`、`application.review`、`application.delete`、`application.view.all`、`user.manage`、`role.manage`、`config.manage`、`server.manage` |
 | 看板模块 | `dashboard.cpu`、`dashboard.memory`、`dashboard.disk`、`dashboard.network`、`dashboard.system`、`dashboard.processes` |
 | GPU 模块 | `gpu.detail`、`gpu.history`、`gpu.tasks`、`gpu.task.stop`、`gpu.manage` |
 | 系统操作 | `process.stop` |

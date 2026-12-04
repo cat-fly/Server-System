@@ -30,6 +30,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   'terminal.use': '使用 Web 终端',
   'application.create': '申请使用 GPU',
   'application.review': '审核 GPU 申请',
+  'application.delete': '删除 GPU 申请记录',
   'application.view.all': '查看全部 GPU 申请',
   'user.manage': '用户管理',
   'role.manage': '角色与权限管理',

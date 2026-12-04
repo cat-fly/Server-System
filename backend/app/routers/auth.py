@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -41,6 +42,17 @@ def _too_many(key: str) -> bool:
     return len(hits) >= MAX_FAILURES
 
 
+def _parse_prefs(user: User | None) -> dict:
+    """Per-user UI preferences, stored as a JSON object on the user row."""
+    if not user or not user.prefs:
+        return {}
+    try:
+        data = json.loads(user.prefs)
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
 def session_payload(user: User | None) -> dict:
     perms = sorted(user_permissions(user)) if user else []
     return {
@@ -48,6 +60,7 @@ def session_payload(user: User | None) -> dict:
         "authenticated": user is not None,
         "user": user.to_dict() if user else None,
         "permissions": perms,
+        "prefs": _parse_prefs(user),
         "terminalEnabled": runtime_config.get_bool("feature.terminal_enabled", True),
         "processControlEnabled": runtime_config.get_bool("feature.allow_process_control", True),
         "shell": settings.shell,
@@ -171,6 +184,31 @@ def update_profile(payload: ProfileUpdate, request: Request,
     response = JSONResponse({"ok": True, **session_payload(user)})
     _set_session_cookie(response, token, request)
     return response
+
+
+@router.put("/prefs")
+def update_prefs(payload: dict, user: User = Depends(get_current_user),
+                 db: Session = Depends(get_db)) -> dict:
+    """Merge per-user UI preferences; a null value removes the key."""
+    if len(payload) > 64:
+        raise HTTPException(status_code=400, detail="一次最多提交 64 个偏好项")
+    prefs = _parse_prefs(user)
+    for key, value in payload.items():
+        name = str(key)[:64]
+        if not name or not isinstance(name, str):
+            continue
+        if value is None:
+            prefs.pop(name, None)
+        else:
+            if not isinstance(value, (str, int, float, bool, dict, list)):
+                raise HTTPException(status_code=400, detail=f"偏好项 {name} 的值类型不支持")
+            prefs[name] = value
+    serialized = json.dumps(prefs, ensure_ascii=False)
+    if len(serialized) > 16000:
+        raise HTTPException(status_code=400, detail="偏好数据过大")
+    user.prefs = serialized
+    db.commit()
+    return {"ok": True, "prefs": prefs}
 
 
 @router.post("/password")

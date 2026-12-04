@@ -4,6 +4,7 @@ import { Chip, Empty, KeyValue, Panel } from '../components/ui';
 import { Select } from '../components/Select';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
+import { pref, savePrefs } from '../lib/prefs';
 import { formatDuration, truncate } from '../lib/format';
 import type { ApplicationTimeline, AuthStatus, GpuApplication, ServerOption } from '../lib/types';
 
@@ -45,9 +46,9 @@ export default function SchedulePage({
   auth, serverId, server,
 }: { auth: AuthStatus; serverId: number | null; server?: ServerOption | null }) {
   const toast = useToast();
-  const [days, setDays] = useState(14);
+  const [days, setDays] = useState<number>(() => pref(auth, 'schedule.days', 14));
   const [gpuFilter, setGpuFilter] = useState<string>('all');
-  const [mineOnly, setMineOnly] = useState(false);
+  const [mineOnly, setMineOnly] = useState<boolean>(() => pref(auth, 'schedule.mineOnly', false));
   const [timeline, setTimeline] = useState<ApplicationTimeline | null>(null);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<GpuApplication | null>(null);
@@ -195,10 +196,8 @@ export default function SchedulePage({
         <div>
           <h1>GPU 排期</h1>
           <p>
-            {server
-              ? `当前服务器：${server.name}${server.isLocal ? '（本机）' : `（${server.ip}）`}。`
-              : ''}
-            查看每张显卡的占用时间轴，避开他人已通过的时段再提交申请。
+            {server ? `${server.name}${server.isLocal ? '（本机）' : `（${server.ip}）`} · ` : ''}
+            各显卡占用时间轴，点击色块查看详情
           </p>
         </div>
         <div className="flex1" />
@@ -211,7 +210,8 @@ export default function SchedulePage({
         )}
         <div className="seg">
           {[7, 14, 30, 60].map((d) => (
-            <button key={d} className={days === d ? 'active' : ''} onClick={() => setDays(d)}>
+            <button key={d} className={days === d ? 'active' : ''}
+              onClick={() => { setDays(d); savePrefs({ 'schedule.days': d }); }}>
               {d} 天
             </button>
           ))}
@@ -246,7 +246,11 @@ export default function SchedulePage({
           </div>
         )}
         <label className="check">
-          <input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={mineOnly}
+            onChange={(e) => { setMineOnly(e.target.checked); savePrefs({ 'schedule.mineOnly': e.target.checked }); }}
+          />
           仅看我的
         </label>
         <button className="btn" onClick={load}><IconRefresh /> 刷新</button>
@@ -287,7 +291,7 @@ export default function SchedulePage({
         title="占用时间轴"
         subtitle={loading
           ? '加载中…'
-          : `${visibleRows.length} 张显卡 · 使用中 ${activeCount} 张 · ${filteredApps.length} 条占用 · 点击色块查看详情`}
+          : `${visibleRows.length} 张显卡 · 使用中 ${activeCount} 张 · ${filteredApps.length} 条占用`}
         right={
           <div className="timeline-legend">
             <span><i style={{ background: '#34d399' }} />已通过</span>
@@ -395,7 +399,7 @@ export default function SchedulePage({
                         <span className="schedule-now" style={{ left: `${geometry.nowLeft}%` }} />
                       )}
                       {apps.length === 0 && (
-                        <span className="schedule-free">全时段空闲 · 可直接申请</span>
+                        <span className="schedule-free">全时段空闲</span>
                       )}
                       {apps.map((app) => {
                         const start = new Date(app.startAt).getTime();
@@ -436,15 +440,6 @@ export default function SchedulePage({
             </div>
           </div>
         )}
-      </Panel>
-
-      <Panel title="排期说明" subtitle="如何选择申请时间">
-        <ul className="mygpu-notice">
-          <li>实线色块为已通过申请，虚线色块为待审核申请；点击色块可查看申请人、时段与用途。</li>
-          <li>同一张 GPU 的已通过时段不会重叠；选择申请时间时请避开这些区间。</li>
-          <li>每张显卡左侧实时显示「使用中 / 即将开始 / 空闲」，使用中的申请会高亮闪烁；红色虚线为当前时间，左侧斜纹区域为已过去的时间。</li>
-          <li>需要更长时间窗口时可切换 7 / 14 / 30 / 60 天，或只看某一张显卡。</li>
-        </ul>
       </Panel>
 
       {detail && (

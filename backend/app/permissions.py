@@ -23,6 +23,7 @@ PERMISSIONS: list[tuple[str, str, str, str]] = [
     ("terminal.use", "使用 Web 终端", "系统", "打开所选服务器的交互式 Shell"),
     ("application.create", "申请使用 GPU", "GPU 申请", "提交 GPU 使用申请并查看自己的申请"),
     ("application.review", "审核 GPU 申请", "GPU 申请", "通过或驳回其他用户的 GPU 申请"),
+    ("application.delete", "删除 GPU 申请记录", "GPU 申请", "删除任意用户的 GPU 申请记录"),
     ("application.view.all", "查看全部 GPU 申请", "GPU 申请", "查看所有用户的申请记录与占用时间轴"),
     ("user.manage", "用户管理", "权限", "创建、编辑、停用、删除用户并分配角色"),
     ("role.manage", "角色与权限管理", "权限", "创建角色并调整角色拥有的权限"),

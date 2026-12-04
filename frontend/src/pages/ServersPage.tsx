@@ -341,8 +341,7 @@ export default function ServersPage({
 
               {form.transport === 'local' ? (
                 <div className="alert info">
-                  将直接把运行本服务的机器纳入管理：指标、进程、GPU、终端都在本机直接执行，
-                  不需要 SSH 账号或密码。本机接入只能添加一台，且需要 Linux 环境（采集依赖 /proc）。
+                  直接纳管本机：无需 SSH 账号；仅可添加一台，需 Linux 环境。
                 </div>
               ) : (
                 <>

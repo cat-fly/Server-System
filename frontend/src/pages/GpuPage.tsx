@@ -12,6 +12,7 @@ import {
 } from '../lib/format';
 import { api } from '../lib/api';
 import { can } from '../lib/access';
+import { pref, savePrefs } from '../lib/prefs';
 import type { AuthStatus, GpuDevice, GpuProcess, GpuProcessResponse, ServerOption } from '../lib/types';
 
 const C = { util: '#4ade80', mem: '#a78bfa', temp: '#fb7185', power: '#fbbf24' };
@@ -37,7 +38,13 @@ export default function GpuPage({
   const [includeChildren, setIncludeChildren] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<TaskFilter>('all');
+  const [filter, setFilter] = useState<TaskFilter>(
+    () => pref<TaskFilter>(auth, 'gpu.taskFilter', 'all'));
+
+  const changeFilter = (next: TaskFilter) => {
+    setFilter(next);
+    savePrefs({ 'gpu.taskFilter': next });
+  };
   const lastError = useRef<string | null>(null);
 
   // A different machine means a different set of GPUs.
@@ -158,12 +165,7 @@ export default function GpuPage({
     return <Empty>正在建立实时数据流…</Empty>;
   }
   if (!canDetail && !canHistory && !canTasks) {
-    return (
-      <Empty>
-        当前角色没有可查看的 GPU 模块，请联系管理员在「角色权限」中分配
-        GPU：设备详情 / 趋势图表 / 任务列表。
-      </Empty>
-    );
+    return <Empty>当前角色没有可查看的 GPU 模块，请联系管理员分配权限</Empty>;
   }
 
   return (
@@ -226,15 +228,13 @@ export default function GpuPage({
 
       {!gpuState?.available && (
         <div className="alert warn">
-          服务器「{server?.name ?? '当前服务器'}」未检测到可用的 NVIDIA GPU：{gpuState?.reason ?? '未知原因'}。
-          请确认目标服务器已安装 NVIDIA 驱动（提供 <code>nvidia-smi</code>），
-          并在「服务器管理」中测试该服务器的 SSH 连接。
+          未检测到可用的 NVIDIA GPU：{gpuState?.reason ?? '未知原因'}。请确认目标服务器已安装 NVIDIA 驱动。
         </div>
       )}
 
       {!auth.processControlEnabled && (
         <div className="alert warn">
-          进程控制已被服务端禁用（<code>SSM_ALLOW_PROCESS_CONTROL=false</code>），仅可查看 GPU 任务。
+          进程控制已被禁用，仅可查看 GPU 任务。
         </div>
       )}
 
@@ -380,7 +380,7 @@ export default function GpuPage({
               </div>
               {devices.length > 1 && (
                 <div className="panel-sub" style={{ marginTop: 10 }}>
-                  当前仅显示 GPU {device.index} 的任务，切换上方分页可查看其它卡。
+                  仅显示 GPU {device.index} 的任务
                 </div>
               )}
             </Panel>
@@ -394,13 +394,13 @@ export default function GpuPage({
         right={
           <div className="row" style={{ gap: 8 }}>
             <div className="seg">
-              <button className={filter === 'all' ? 'active' : ''} onClick={() => setFilter('all')}>
+              <button className={filter === 'all' ? 'active' : ''} onClick={() => changeFilter('all')}>
                 全部 {sharedProcesses.length}
               </button>
-              <button className={filter === 'python' ? 'active' : ''} onClick={() => setFilter('python')}>
+              <button className={filter === 'python' ? 'active' : ''} onClick={() => changeFilter('python')}>
                 Python {pythonCount}
               </button>
-              <button className={filter === 'other' ? 'active' : ''} onClick={() => setFilter('other')}>
+              <button className={filter === 'other' ? 'active' : ''} onClick={() => changeFilter('other')}>
                 其他 {sharedProcesses.length - pythonCount}
               </button>
             </div>

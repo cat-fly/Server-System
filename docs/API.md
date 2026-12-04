@@ -15,6 +15,7 @@
 | GET | `/api/auth/me` | 登录 | 当前用户与权限 |
 | PUT | `/api/auth/profile` | 登录 | 修改用户名/账号/邮箱 |
 | POST | `/api/auth/password` | 登录 | 修改密码并续签会话 |
+| PUT | `/api/auth/prefs` | 登录 | 合并保存当前用户的界面偏好（按用户隔离，值为 null 表示删除；随会话接口返回 `prefs`） |
 
 ## 服务器管理
 
@@ -52,6 +53,7 @@
 | POST | `/api/applications/{id}/release` | 本人 / `application.review` | 释放已通过申请的剩余时段，记录释放时间 |
 | POST | `/api/applications/{id}/cancel` | 本人 / `application.review` | 兼容别名：待审核→撤销，已通过→释放 |
 | POST | `/api/applications/{id}/review` | `application.review` | `{decision: approve\|reject, comment}` |
+| DELETE | `/api/applications/{id}` | `application.delete` | 删除申请记录（默认仅管理员），占用的时段立即释放 |
 | GET | `/api/applications/timeline?serverId=&days=14` | 申请相关权限 | 时间轴数据 |
 | GET | `/api/applications/free-slots?serverId=&gpuIndex=&days=14` | 申请相关权限 | 指定 GPU 的空闲时段 |
 

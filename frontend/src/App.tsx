@@ -307,15 +307,15 @@ function Shell() {
       <main className={`content ${route === 'terminal' ? 'term-page' : ''}`}>
         {!serverViewAllowed && (
           <div className="alert warn" style={{ marginBottom: 14 }}>
-            当前未在使用 GPU，服务器看板、GPU 看板、进程与终端暂不可见。申请并开始使用 GPU 后会自动开放。
+            当前未在使用 GPU，看板、进程与终端暂不可见；开始使用 GPU 后自动开放。
           </div>
         )}
         {serversLoaded && servers.length === 0 && (
           <div className="alert warn" style={{ marginBottom: 14 }}>
-            尚未配置任何服务器。
+            尚未配置服务器。
             {can(auth, 'server.manage')
-              ? '请先在「服务器管理」中添加服务器（hostname、IP、SSH 账号与密码）。'
-              : '请联系管理员在「服务器管理」中添加服务器。'}
+              ? '请在「服务器管理」中添加。'
+              : '请联系管理员添加。'}
           </div>
         )}
         {activeServerId !== null && metrics.error && !metrics.snapshot

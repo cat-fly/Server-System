@@ -57,13 +57,7 @@ export default function GpuAdminPage({
         ...prev,
         gpus: prev.gpus.map((row) => (row.index === gpu.index ? { ...row, ...result } : row)),
       } : prev);
-      toast({
-        tone: 'ok',
-        title: `GPU ${gpu.index} 已更新`,
-        message: field === 'visible'
-          ? (next ? '已恢复在 GPU 看板显示' : '已从看板、图表与任务列表隐藏')
-          : (next ? '已开放用户申请' : '已停止接受新的申请'),
-      });
+      toast({ tone: 'ok', title: `GPU ${gpu.index} 已更新` });
     } catch (err) {
       toast({ tone: 'err', title: '保存失败', message: (err as Error).message });
     } finally {
@@ -77,8 +71,8 @@ export default function GpuAdminPage({
         <div>
           <h1>GPU 管理</h1>
           <p>
-            控制每张显卡是否在 GPU 看板显示，以及是否允许用户提交使用申请。
-            {data?.serverName ? ` 当前服务器：${data.serverName}。` : ''}
+            控制每张显卡的看板显示与申请开关
+            {data?.serverName ? ` · ${data.serverName}` : ''}
           </p>
         </div>
         <div className="flex1" />
@@ -173,7 +167,7 @@ export default function GpuAdminPage({
                     >
                       <span className="gpu-toggle-text">
                         <b>在 GPU 看板显示</b>
-                        <small>关闭后从看板、实时图表与 GPU 任务列表隐藏</small>
+                        <small>关闭后从看板与任务列表隐藏</small>
                       </span>
                       <span className="gpu-switch" />
                     </button>
@@ -187,7 +181,7 @@ export default function GpuAdminPage({
                     >
                       <span className="gpu-toggle-text">
                         <b>允许用户申请使用</b>
-                        <small>关闭后该卡不会出现在申请表单、空闲时段与排期可选显卡中</small>
+                        <small>关闭后不再出现在申请与排期中</small>
                       </span>
                       <span className="gpu-switch" />
                     </button>
@@ -196,8 +190,8 @@ export default function GpuAdminPage({
                   <div className="gpu-admin-foot">
                     <IconSliders size={13} />
                     {gpu.updatedBy
-                      ? `上次修改：${gpu.updatedBy} · ${timeText(gpu.updatedAt)}`
-                      : '使用默认设置（看板显示、允许申请）'}
+                      ? `${gpu.updatedBy} 修改于 ${timeText(gpu.updatedAt)}`
+                      : '默认设置'}
                   </div>
                 </section>
               );
@@ -208,10 +202,7 @@ export default function GpuAdminPage({
 
       <Panel title="说明">
         <ul className="mygpu-notice">
-          <li>两个开关相互独立：可以只在看板隐藏但继续接受申请，也可以继续显示但停止接受申请。</li>
-          <li>修改立即生效（最长约 2 秒缓存）；隐藏显卡不会影响正在运行的任务，也不会影响已通过的申请。</li>
-          <li>停止接受申请后，用户无法选择该显卡，已有的申请记录与使用时段保持不变。</li>
-          <li>该页面需要「管理 GPU 可见性与可用性」（gpu.manage）权限，可在角色权限中分配。</li>
+          <li>两个开关相互独立，修改立即生效；不影响正在运行的任务与已通过的申请。</li>
         </ul>
       </Panel>
     </div>

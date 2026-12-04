@@ -61,6 +61,8 @@ def _migrate() -> None:
         },
         # 本机接入：local 表示直接采集运行本服务的机器，不走 SSH。
         "servers": {"transport": "VARCHAR(16) NOT NULL DEFAULT 'ssh'"},
+        # 按用户隔离的界面偏好（JSON 字符串）。
+        "users": {"prefs": "TEXT NOT NULL DEFAULT ''"},
     }
     with engine.begin() as connection:
         for table, columns in additions.items():

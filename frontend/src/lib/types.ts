@@ -383,6 +383,8 @@ export interface AuthStatus {
   authenticated: boolean;
   user: SessionUser | null;
   permissions: string[];
+  /** 按用户隔离存储的界面偏好（页面窗口、筛选项等）。 */
+  prefs: Record<string, unknown>;
   terminalEnabled: boolean;
   processControlEnabled: boolean;
   shell: string;

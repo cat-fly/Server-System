@@ -6,6 +6,7 @@ import { Select } from '../components/Select';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { can } from '../lib/access';
+import { pref, savePrefs } from '../lib/prefs';
 import {
   formatBytes, formatClock, formatDuration, formatNumber, levelOf, truncate,
 } from '../lib/format';
@@ -31,11 +32,25 @@ export default function ProcessesPage({
   const [details, setDetails] = useState(true);
   const [scanSeconds, setScanSeconds] = useState(0);
   const [scannedAt, setScannedAt] = useState<number | null>(null);
-  const [sort, setSort] = useState<SortKey>('cpu');
-  const [limit, setLimit] = useState(100);
+  const [sort, setSort] = useState<SortKey>(() => pref<SortKey>(auth, 'processes.sort', 'cpu'));
+  const [limit, setLimit] = useState<number>(() => pref(auth, 'processes.limit', 100));
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(
+    () => pref(auth, 'processes.autoRefresh', true));
+
+  const changeSort = (next: SortKey) => {
+    setSort(next);
+    savePrefs({ 'processes.sort': next });
+  };
+  const changeLimit = (next: number) => {
+    setLimit(next);
+    savePrefs({ 'processes.limit': next });
+  };
+  const changeAutoRefresh = (next: boolean) => {
+    setAutoRefresh(next);
+    savePrefs({ 'processes.autoRefresh': next });
+  };
 
   const [target, setTarget] = useState<ProcessInfo | null>(null);
   const [mode, setMode] = useState<'term' | 'kill'>('term');
@@ -132,7 +147,7 @@ export default function ProcessesPage({
           </Chip>
         )}
         <label className="check">
-          <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
+          <input type="checkbox" checked={autoRefresh} onChange={(e) => changeAutoRefresh(e.target.checked)} />
           自动刷新
         </label>
         <button className="btn" onClick={load}><IconRefresh /> 刷新</button>
@@ -140,14 +155,13 @@ export default function ProcessesPage({
 
       {!auth.processControlEnabled && (
         <div className="alert warn">
-          进程控制已被服务端禁用（<code>SSM_ALLOW_PROCESS_CONTROL=false</code>），当前仅可查看。
+          进程控制已被禁用，仅可查看。
         </div>
       )}
 
       {!details && (
         <div className="alert info">
-          当前平台未采集「状态 / 线程数」：psutil 在 Windows 上通过遍历全系统线程快照实现
-          <code>status()</code>，单进程开销约 4ms，会拖慢整机扫描。Linux 容器内这两列正常显示。
+          当前平台未采集「状态 / 线程数」，Linux 环境正常显示。
         </div>
       )}
 
@@ -211,11 +225,11 @@ export default function ProcessesPage({
               value={String(limit)}
               ariaLabel="进程数量"
               options={[30, 100, 300, 500].map((n) => ({ value: String(n), label: `Top ${n}` }))}
-              onChange={(value) => setLimit(Number(value))}
+              onChange={(value) => changeLimit(Number(value))}
             />
             <div className="seg">
-              <button className={sort === 'cpu' ? 'active' : ''} onClick={() => setSort('cpu')}>按 CPU</button>
-              <button className={sort === 'memory' ? 'active' : ''} onClick={() => setSort('memory')}>按内存</button>
+              <button className={sort === 'cpu' ? 'active' : ''} onClick={() => changeSort('cpu')}>按 CPU</button>
+              <button className={sort === 'memory' ? 'active' : ''} onClick={() => changeSort('memory')}>按内存</button>
             </div>
           </div>
         }

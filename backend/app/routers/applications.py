@@ -22,6 +22,7 @@ ACTIVE_STATUSES = ("pending", "approved")
 
 can_apply = require_permission("application.create")
 can_review = require_permission("application.review")
+can_delete = require_permission("application.delete")
 can_view_all = require_permission("application.view.all")
 
 
@@ -666,6 +667,18 @@ def cancel_application(application_id: int, user: User = Depends(get_current_use
     if row.status == "approved":
         return _release(db, row, user)
     raise HTTPException(status_code=400, detail="该申请已结束，无法撤销或释放")
+
+
+@router.delete("/{application_id}")
+def delete_application(application_id: int, user: User = Depends(can_delete),
+                       db: Session = Depends(get_db)) -> dict:
+    """Administrators can purge any application record (frees its slot at once)."""
+    row = db.get(GpuApplication, application_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="申请不存在")
+    db.delete(row)
+    db.commit()
+    return {"ok": True, "id": application_id}
 
 
 @router.post("/{application_id}/review")

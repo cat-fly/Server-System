@@ -179,14 +179,13 @@ export default function MyGpuPage({
   };
 
   const stats = data?.stats;
-  const noticeLines = (auth.application.notice || '').split('\n').filter((line) => line.trim());
 
   return (
     <div className="col" style={{ gap: 14 }}>
       <div className="page-head">
         <div>
           <h1>我的 GPU</h1>
-          <p>当前使用、剩余时间、实时状态与历史记录一目了然。</p>
+          <p>当前使用、剩余时间与实时状态</p>
         </div>
         <div className="flex1" />
         <button className="btn" onClick={load}><IconRefresh /> 刷新</button>
@@ -346,9 +345,7 @@ export default function MyGpuPage({
           <div className="mygpu-empty">
             <div className="mygpu-empty-icon"><IconRocket size={26} /></div>
             <h2>{loading ? '正在加载…' : '当前没有使用中的 GPU'}</h2>
-            <p>
-              提交申请并审核通过后（若已开启自动审核则立即通过），这里会显示实时状态、使用进度与倒计时。
-            </p>
+            <p>申请通过后，这里会显示实时状态、进度与倒计时。</p>
             <div className="mygpu-actions">
               <button className="btn primary" onClick={() => { window.location.hash = '#/applications'; }}>
                 <IconRocket size={15} /> 去申请 GPU
@@ -362,17 +359,7 @@ export default function MyGpuPage({
       </section>
 
       {activeList.length > 1 && (
-        <Panel
-          title={`同时使用中的 GPU（${activeList.length}）`}
-          subtitle={[
-            auth.application.multiServer ?? true
-              ? '不同服务器可同时申请与使用'
-              : '同一时间只能在一台服务器上持有申请',
-            auth.application.multiGpuSameServer
-              ? '同一服务器可同时申请多张 GPU'
-              : '同一台服务器同一时间只保留一条申请',
-          ].join('；')}
-        >
+        <Panel title={`同时使用中的 GPU（${activeList.length}）`}>
           <div className="mygpu-sessions">
             {activeList.map((app) => {
               const gpu = gpuOf(app.serverId, app.gpuIndex);
@@ -416,10 +403,10 @@ export default function MyGpuPage({
 
       <div className="grid cols-4">
         <Panel title="累计获批时长">
-          <Stat value={stats ? `${stats.approvedHours}` : '—'} unit="小时" hint="所有已通过/已释放申请" />
+          <Stat value={stats ? `${stats.approvedHours}` : '—'} unit="小时" hint="已通过 / 已释放" />
         </Panel>
         <Panel title="近 30 天使用">
-          <Stat value={stats ? `${stats.last30Hours}` : '—'} unit="小时" hint="按实际占用区间统计" />
+          <Stat value={stats ? `${stats.last30Hours}` : '—'} unit="小时" />
         </Panel>
         <Panel title="申请次数">
           <Stat value={stats?.totalApplications ?? '—'} hint={`获批 ${stats?.approvedCount ?? 0} 次`} />
@@ -428,9 +415,7 @@ export default function MyGpuPage({
           <Stat
             small
             value={stats?.nextEligibleAt ? timeText(stats.nextEligibleAt) : '现在可以申请'}
-            hint={stats?.pendingCount
-              ? `${stats.pendingCount} 条待审核申请`
-              : '各服务器独立计算，空闲的服务器可立即申请'}
+            hint={stats?.pendingCount ? `${stats.pendingCount} 条待审核` : '各服务器独立计算'}
           />
         </Panel>
       </div>
@@ -481,21 +466,13 @@ export default function MyGpuPage({
         )}
       </Panel>
 
-      {noticeLines.length > 0 && (
-        <Panel title="GPU 使用须知" subtitle="申请与释放资源前请确认">
-          <ul className="mygpu-notice">
-            {noticeLines.map((line, index) => <li key={index}>{line}</li>)}
-          </ul>
-        </Panel>
-      )}
-
       <ConfirmDialog
         open={!!target}
         title={target?.action === 'release' ? '释放 GPU 资源' : '撤销申请'}
         description={
           target?.action === 'release'
-            ? '释放后剩余时段立即归还，可马上提交新的申请，此操作不可撤销。'
-            : '该申请仍在审核中，撤销后立即失效，你可以重新提交新的申请。'
+            ? '剩余时段立即归还，此操作不可撤销。'
+            : '撤销后立即失效，可重新提交。'
         }
         fields={target ? [
           { label: '申请编号', value: `#${target.app.id}` },

@@ -8,6 +8,7 @@ import { Select } from '../components/Select';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { can } from '../lib/access';
+import { pref, savePrefs } from '../lib/prefs';
 import { formatDuration, truncate } from '../lib/format';
 import type {
   ApplicationTimeline, AuthStatus, Eligibility, FreeSlot, GpuApplication, ServerOption,
@@ -24,7 +25,7 @@ const STATUS: Record<string, { label: string; tone: 'ok' | 'warn' | 'crit' | 'in
   expired: { label: '已到期', tone: 'info' },
 };
 
-type Action = 'approve' | 'reject' | 'withdraw' | 'release';
+type Action = 'approve' | 'reject' | 'withdraw' | 'release' | 'delete';
 
 const ACTION_META: Record<Action, { title: string; description: string; confirm: string }> = {
   approve: {
@@ -39,13 +40,18 @@ const ACTION_META: Record<Action, { title: string; description: string; confirm:
   },
   withdraw: {
     title: '撤销申请',
-    description: '该申请仍在审核中，撤销后立即失效，你可以重新提交新的申请。',
+    description: '撤销后立即失效，可重新提交。',
     confirm: '确认撤销',
   },
   release: {
     title: '释放 GPU 资源',
-    description: '释放后剩余使用时段立即归还，可马上提交新的申请，此操作不可撤销。',
+    description: '剩余时段立即归还，此操作不可撤销。',
     confirm: '确认释放',
+  },
+  delete: {
+    title: '删除申请记录',
+    description: '记录将被永久删除，占用的时段立即释放，此操作不可恢复。',
+    confirm: '确认删除',
   },
 };
 
@@ -156,6 +162,7 @@ export default function ApplicationsPage({
   const canManage = can(auth, 'application.review');
   const canApply = can(auth, 'application.create');
   const canViewAll = can(auth, 'application.view.all');
+  const canDelete = can(auth, 'application.delete');
 
   const [eligibility, setEligibility] = useState<Eligibility | null>(null);
   const [timeline, setTimeline] = useState<ApplicationTimeline | null>(null);
@@ -166,11 +173,16 @@ export default function ApplicationsPage({
     all: { total: 0, pages: 1 },
   });
   const [pageByTab, setPageByTab] = useState<Record<Tab, number>>({ mine: 1, pending: 1, all: 1 });
-  const [pageSize, setPageSize] = useState(auth.application.pageSize || 10);
-  const [tab, setTab] = useState<Tab>(
-    can(auth, 'application.create') || can(auth, 'application.view.all') ? 'mine' : 'pending',
-  );
-  const [days, setDays] = useState(14);
+  const [pageSize, setPageSize] = useState<number>(
+    () => pref(auth, 'applications.pageSize', auth.application.pageSize || 10));
+  const [tab, setTab] = useState<Tab>(() => {
+    const saved = pref<string>(auth, 'applications.tab', '');
+    if (saved === 'pending' && canManage) return 'pending';
+    if (saved === 'all' && canViewAll) return 'all';
+    if (saved === 'mine' && (canApply || canViewAll)) return 'mine';
+    return canApply || canViewAll ? 'mine' : 'pending';
+  });
+  const [days, setDays] = useState<number>(() => pref(auth, 'applications.days', 14));
   const [loading, setLoading] = useState(true);
 
   const [noticeOpen, setNoticeOpen] = useState(false);
@@ -269,7 +281,6 @@ export default function ApplicationsPage({
   const autoApprove = eligibility?.autoApprove ?? auth.application.autoApprove ?? false;
   const notice = (eligibility?.notice ?? auth.application.notice ?? '').trim();
   // Admin-configurable concurrency limits.
-  const multiServer = eligibility?.allowMultiServer ?? auth.application.multiServer ?? true;
   const multiGpu = eligibility?.allowMultiGpuSameServer
     ?? auth.application.multiGpuSameServer ?? false;
   const quickDurations = useMemo(() => {
@@ -486,10 +497,13 @@ export default function ApplicationsPage({
     try {
       if (action === 'withdraw') {
         await api.withdrawApplication(target.id);
-        toast({ tone: 'ok', title: `申请 #${target.id} 已撤销`, message: '待审核申请已撤回，可重新提交' });
+        toast({ tone: 'ok', title: `申请 #${target.id} 已撤销`, message: '可重新提交' });
       } else if (action === 'release') {
         await api.releaseApplication(target.id);
-        toast({ tone: 'ok', title: `申请 #${target.id} 已释放`, message: '资源已提前释放，可立即提交新的申请' });
+        toast({ tone: 'ok', title: `申请 #${target.id} 已释放`, message: '可立即提交新的申请' });
+      } else if (action === 'delete') {
+        await api.deleteApplication(target.id);
+        toast({ tone: 'ok', title: `申请 #${target.id} 已删除` });
       } else {
         await api.reviewApplication(target.id, action, comment.trim());
         toast({
@@ -578,6 +592,7 @@ export default function ApplicationsPage({
 
   const changePageSize = (size: number) => {
     setPageSize(size);
+    savePrefs({ 'applications.pageSize': size });
     setPageByTab({ mine: 1, pending: 1, all: 1 });
   };
 
@@ -587,13 +602,8 @@ export default function ApplicationsPage({
         <div>
           <h1>GPU 使用申请</h1>
           <p>
-            {server
-              ? `当前服务器：${server.name}${server.isLocal ? '（本机）' : `（${server.ip}）`}。`
-              : ''}
-            单次最长 {maxDays} 天；{multiGpu ? '同一张显卡同一时间只能有一条有效申请' : '申请时间不可重叠'}。
-            {multiServer ? '不同服务器可同时申请与使用' : '同一时间只能在一台服务器上持有申请'}
-            {multiGpu ? '，同一服务器可同时申请多张 GPU。' : '，每台服务器同一时间仅保留一条申请。'}
-            排期见「GPU 排期」，当前使用与倒计时见「我的 GPU」。
+            {server ? `${server.name}${server.isLocal ? '（本机）' : `（${server.ip}）`} · ` : ''}
+            单次最长 {maxDays} 天 · {autoApprove ? '自动审核' : '管理员审核'}
           </p>
         </div>
         <div className="flex1" />
@@ -606,7 +616,8 @@ export default function ApplicationsPage({
         )}
         <div className="seg">
           {[7, 14, 30].map((d) => (
-            <button key={d} className={days === d ? 'active' : ''} onClick={() => setDays(d)}>
+            <button key={d} className={days === d ? 'active' : ''}
+              onClick={() => { setDays(d); savePrefs({ 'applications.days': d }); }}>
               {d} 天
             </button>
           ))}
@@ -642,14 +653,11 @@ export default function ApplicationsPage({
             <p>
               {eligibility.canApply
                 ? (autoApprove
-                  ? `单次最长 ${eligibility.maxDays} 天，提交后由系统自动审核通过，可立即在「我的 GPU」查看倒计时。`
-                  : `单次最长 ${eligibility.maxDays} 天，提交后等待管理员审核；审核通过后可在「我的 GPU」查看倒计时。`)
+                  ? `单次最长 ${eligibility.maxDays} 天，提交后自动通过。`
+                  : `单次最长 ${eligibility.maxDays} 天，提交后等待管理员审核。`)
                 : eligibility.nextEligibleAt
-                  ? `该服务器可再次申请时间：${text(eligibility.nextEligibleAt)}${
-                    multiServer ? '（其他服务器不受影响）' : ''}`
-                  : multiServer
-                    ? '请等待当前服务器上的申请审核或结束后再提交；其他服务器仍可申请。'
-                    : '请等待当前申请审核或结束后再提交。'}
+                  ? `可再次申请时间：${text(eligibility.nextEligibleAt)}`
+                  : '当前申请审核或结束后即可再次提交。'}
             </p>
           </div>
           <div className="apply-hero-stats">
@@ -667,7 +675,7 @@ export default function ApplicationsPage({
       <Panel
         className="schedule-panel compact-panel"
         title="GPU 占用时间轴"
-        subtitle={timeline ? `${timeline.days} 天内已通过 / 待审核的申请 · 点击色块查看详情` : '加载中…'}
+        subtitle={timeline ? `${timeline.days} 天内的申请 · 点击色块查看详情` : '加载中…'}
         right={
           <div className="timeline-legend">
             <span><i style={{ background: '#34d399' }} />已通过</span>
@@ -813,7 +821,8 @@ export default function ApplicationsPage({
         right={
           <div className="seg">
             {tabs.filter((t) => t.show).map((t) => (
-              <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
+              <button key={t.id} className={tab === t.id ? 'active' : ''}
+                onClick={() => { setTab(t.id); savePrefs({ 'applications.tab': t.id }); }}>
                 {t.label} {t.count > 0 ? `(${t.count})` : ''}
               </button>
             ))}
@@ -904,6 +913,12 @@ export default function ApplicationsPage({
                             释放资源
                           </button>
                         )}
+                        {canDelete && (
+                          <button className="btn sm danger" title="删除该申请记录"
+                            onClick={() => openAction(app, 'delete')}>
+                            删除
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -977,28 +992,15 @@ export default function ApplicationsPage({
               <div>
                 <h2>申请使用 GPU</h2>
                 <p>
-                  {server ? `服务器：${server.name} · ` : ''}
-                  单次最长 {maxDays} 天，{autoApprove ? '提交后系统自动审核通过' : '提交后等待管理员审核'}
+                  {server ? `${server.name} · ` : ''}单次最长 {maxDays} 天
                 </p>
               </div>
             </div>
             <div className="modal-body apply-form">
-              <div className="apply-steps">
-                <span className="done"><i>1</i>使用须知</span>
-                <em />
-                <span className="active"><i>2</i>填写申请</span>
-                <em />
-                <span><i>3</i>{autoApprove ? '自动通过' : '等待审核'}</span>
-              </div>
-
               <section className="apply-section">
                 <div className="apply-section-head">
                   <b>选择显卡</b>
-                  <span>
-                    {multiGpu && gpuOptions.length > 1
-                      ? `可多选，当前已选 ${gpuSelection.length} 张`
-                      : '必须选择具体一张'}
-                  </span>
+                  <span>{multiGpu && gpuOptions.length > 1 ? `可多选 · 已选 ${gpuSelection.length} 张` : ''}</span>
                 </div>
                 {multiGpu && gpuOptions.length > 1 ? (
                   <div className="gpu-multi">
@@ -1019,8 +1021,8 @@ export default function ApplicationsPage({
                           <b>GPU {g.index}</b>
                           <small>{g.name ?? '—'}</small>
                           <i>{busyUntil
-                            ? `已有申请至 ${slotTime(busyUntil)}`
-                            : picked ? '已选' : '点击选择'}</i>
+                            ? `占用至 ${slotTime(busyUntil)}`
+                            : picked ? '已选' : '可选'}</i>
                         </button>
                       );
                     })}
@@ -1059,9 +1061,7 @@ export default function ApplicationsPage({
               <section className="apply-section">
                 <div className="apply-section-head">
                   <b>空闲时段</b>
-                  <span>
-                    {gpuSelection.length > 1 ? '所选显卡共同空闲 · ' : ''}未来 {slotDays} 天 · 点击自动填入
-                  </span>
+                  <span>未来 {slotDays} 天 · 点击填入</span>
                 </div>
                 <div className="slot-picker">
                   {slotsLoading && <span className="slot-hint">正在计算空闲时段…</span>}
@@ -1071,8 +1071,8 @@ export default function ApplicationsPage({
                   {!slotsLoading && !slotsError && slots.length === 0 && (
                     <span className="slot-hint">
                       {gpuSelection.length > 1
-                        ? `所选 ${gpuSelection.length} 张显卡在未来 ${slotDays} 天内没有共同的整段空闲时间，请减少选择或手动设置时间。`
-                        : `未来 ${slotDays} 天内该显卡没有可用的整段空闲时间，请手动选择或更换显卡。`}
+                        ? `所选显卡在未来 ${slotDays} 天内没有共同空闲时段，可手动设置时间。`
+                        : `未来 ${slotDays} 天内没有整段空闲时间，可手动选择。`}
                     </span>
                   )}
                   {!slotsLoading && slots.slice(0, 8).map((slot) => {
@@ -1086,12 +1086,12 @@ export default function ApplicationsPage({
                         onClick={() => pickSlot(slot)}
                       >
                         <b>{slotTime(slot.startAt)} – {slotTime(slot.endAt)}</b>
-                        <small>空闲 {spanText(end - start)} · 点击填入</small>
+                        <small>空闲 {spanText(end - start)}</small>
                       </button>
                     );
                   })}
                   {!slotsLoading && slots.length > 8 && (
-                    <span className="slot-hint">共 {slots.length} 个空闲时段，这里显示最早的 8 个。</span>
+                    <span className="slot-hint">共 {slots.length} 个时段，显示前 8 个</span>
                   )}
                 </div>
               </section>
@@ -1140,13 +1140,13 @@ export default function ApplicationsPage({
                   <div className="apply-summary-foot">
                     {durationDays > 0 ? (
                       <>
-                        <b>申请时长约 {durationDays.toFixed(2)} 天</b>
+                        <b>时长 {durationDays.toFixed(2)} 天</b>
                         {gpuSelection.length > 1 && (
-                          <small>共 {gpuSelection.length} 张 GPU · 生成 {gpuSelection.length} 条申请</small>
+                          <small>{gpuSelection.length} 张 GPU · 生成 {gpuSelection.length} 条申请</small>
                         )}
-                        {durationDays > maxDays
-                          ? <small className="level-crit">超过单次上限 {maxDays} 天</small>
-                          : <small>单次上限 {maxDays} 天</small>}
+                        {durationDays > maxDays && (
+                          <small className="level-crit">超过单次上限 {maxDays} 天</small>
+                        )}
                       </>
                     ) : (
                       <b className="level-crit">结束时间必须晚于开始时间</b>
@@ -1224,14 +1224,14 @@ export default function ApplicationsPage({
         confirmText={ACTION_META[action].confirm}
         busy={busy}
         error={dialogError}
-        extra={action === 'withdraw' || action === 'release' ? undefined : (
+        extra={action === 'approve' || action === 'reject' ? (
           <label className="field">
             <span>审核意见（可选）</span>
             <textarea className="text" rows={3} value={comment}
               placeholder={action === 'approve' ? '例如：已确认资源可用' : '请说明驳回原因'}
               onChange={(e) => setComment(e.target.value)} />
           </label>
-        )}
+        ) : undefined}
         onCancel={() => !busy && setTarget(null)}
         onConfirm={submitAction}
       />
