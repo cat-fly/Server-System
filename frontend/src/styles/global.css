@@ -2265,6 +2265,68 @@ textarea.text {
      instead of squeezing the rows. */
   max-height: min(82vh, 980px);
 }
+/* 排期页：底部排期一览面板撑满页面剩余高度。 */
+.schedule-page { min-height: 100%; }
+.schedule-page .schedule-extra { flex: 1; display: flex; flex-direction: column; }
+.schedule-agenda {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.schedule-agenda-head,
+.schedule-agenda-row {
+  display: grid;
+  width: 100%;
+  /* 按比例分配列宽：始终铺满面板，且随窗口变宽同步变宽。 */
+  grid-template-columns: 1.1fr 0.9fr 1.3fr 2fr 1fr 1.8fr 1.4fr 2.4fr;
+  gap: 14px;
+  align-items: center;
+}
+.schedule-agenda-head {
+  padding: 0 12px 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-mute);
+  letter-spacing: 0.3px;
+}
+.schedule-agenda-row {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.schedule-agenda-row:hover {
+  background: var(--panel-hover);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+.schedule-agenda-row.is-active { border-color: rgba(251, 191, 36, 0.35); }
+.schedule-agenda-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-agenda-review {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.schedule-agenda-purpose {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-mute);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
 .schedule-panel .panel-head { flex: none; }
 .schedule-board { flex: 1; display: flex; min-height: 0; }
 .schedule-scroll { flex: 1; min-height: 0; overflow: auto; padding-right: 4px; }

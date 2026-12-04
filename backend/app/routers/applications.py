@@ -352,7 +352,7 @@ def my_overview(user: User = Depends(can_apply), db: Session = Depends(get_db)) 
         "upcoming": upcoming.to_dict() if upcoming else None,
         "pending": pending.to_dict() if pending else None,
         "pendingList": [r.to_dict() for r in pending_list],
-        "recent": [r.to_dict() for r in rows[:8]],
+        "recent": [r.to_dict() for r in rows[:3]],
         "stats": {
             "totalApplications": len(rows),
             "approvedCount": len(approved),

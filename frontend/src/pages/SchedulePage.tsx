@@ -176,11 +176,26 @@ export default function SchedulePage({
         && new Date(upcomingApp.startAt).getTime() - now < 24 * 3600 * 1000;
       const state: 'active' | 'soon' | 'free' = activeApp ? 'active' : soon ? 'soon' : 'free';
       return {
-        row, apps, approvedCount: approved.length, freePercent,
+        row, apps, approvedCount: approved.length, freePercent, occupiedSeconds: occupied,
         state, activeApp, upcomingApp,
       };
     });
   }, [geometry, visibleRows, filteredApps, rows, timeline, now]);
+
+  // 排期一览：使用中优先，其次即将开始的已通过申请，最后待审核，均按开始时间排序。
+  const agenda = useMemo(() => {
+    const startMs = (a: GpuApplication) => new Date(a.startAt).getTime();
+    const rank = (a: GpuApplication) => {
+      if (a.status === 'approved' && startMs(a) <= now
+        && new Date(a.endAt).getTime() > now) return 0;
+      if (a.status === 'approved') return 1;
+      return 2;
+    };
+    return filteredApps
+      .slice()
+      .sort((a, b) => rank(a) - rank(b) || startMs(a) - startMs(b))
+      .slice(0, 15);
+  }, [filteredApps, now]);
 
   const approvedCount = filteredApps.filter((a) => a.status === 'approved').length;
   const pendingCount = filteredApps.filter((a) => a.status === 'pending').length;
@@ -191,7 +206,7 @@ export default function SchedulePage({
     : 100;
 
   return (
-    <div className="col" style={{ gap: 14 }}>
+    <div className="col schedule-page" style={{ gap: 14 }}>
       <div className="page-head">
         <div>
           <h1>GPU 排期</h1>
@@ -438,6 +453,72 @@ export default function SchedulePage({
                 ))}
               </div>
             </div>
+          </div>
+        )}
+      </Panel>
+
+      <Panel
+        className="schedule-extra"
+        title="排期一览"
+        subtitle="使用中 / 即将开始 / 待审核，按时间排序（跟随当前筛选）"
+      >
+        {agenda.length === 0 ? (
+          <Empty>当前筛选下窗口内没有排期记录</Empty>
+        ) : (
+          <div className="schedule-agenda">
+            <div className="schedule-agenda-head">
+              <span>状态</span>
+              <span>GPU</span>
+              <span>申请人</span>
+              <span>使用时段</span>
+              <span>时长</span>
+              <span>剩余 / 距开始</span>
+              <span>审核</span>
+              <span>用途</span>
+            </div>
+            {agenda.map((app) => {
+              const start = new Date(app.startAt).getTime();
+              const end = new Date(app.endAt).getTime();
+              const active = app.status === 'approved' && start <= now && end > now;
+              const upcoming = app.status === 'approved' && start > now;
+              const mine = app.userId === auth.user?.id;
+              return (
+                <div
+                  className={`schedule-agenda-row ${active ? 'is-active' : ''}`}
+                  key={app.id}
+                  onClick={() => setDetail(app)}
+                >
+                  <span>
+                    <Chip tone={active ? 'ok' : upcoming ? 'info' : STATUS[app.status]?.tone ?? ''}>
+                      {active ? '使用中' : upcoming ? '即将开始' : STATUS[app.status]?.label ?? app.status}
+                    </Chip>
+                  </span>
+                  <span className="schedule-gpu-badge">
+                    {app.gpuIndex === null ? '任意' : `GPU ${app.gpuIndex}`}
+                  </span>
+                  <span className={mine ? 'level-ok' : ''}>{mine ? '我' : app.userName ?? app.userAccount}</span>
+                  <span className="mono muted">{shortTime(app.startAt)} – {shortTime(app.endAt)}</span>
+                  <span className="mono muted">
+                    {formatDuration((end - start) / 1000)}
+                  </span>
+                  <span className="mono">
+                    {active
+                      ? `剩余 ${formatDuration((end - now) / 1000)}`
+                      : upcoming
+                        ? `${formatDuration((start - now) / 1000)} 后开始`
+                        : '—'}
+                  </span>
+                  <span className="schedule-agenda-review" title={app.reviewComment ?? ''}>
+                    {app.status === 'pending'
+                      ? '待审核'
+                      : app.reviewerName ?? (app.reviewedAt ? '系统自动审核' : '—')}
+                  </span>
+                  <span className="schedule-agenda-purpose" title={app.purpose}>
+                    {app.purpose || '—'}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </Panel>

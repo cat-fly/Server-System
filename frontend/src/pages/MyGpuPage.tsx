@@ -422,7 +422,7 @@ export default function MyGpuPage({
 
       <Panel
         title="最近申请记录"
-        subtitle="最近 8 条，完整记录请到「GPU 申请」查看"
+        subtitle="最近 3 条，完整记录请到「GPU 申请」查看"
         flush
         right={<button className="btn sm" onClick={() => { window.location.hash = '#/applications'; }}>查看全部</button>}
       >
