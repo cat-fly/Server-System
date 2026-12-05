@@ -907,16 +907,16 @@ export default function ApplicationsPage({
                             撤销申请
                           </button>
                         )}
-                        {tab !== 'pending' && app.status === 'approved'
-                          && (app.userId === auth.user?.id || canManage) && (
-                          <button className="btn sm danger" onClick={() => openAction(app, 'release')}>
-                            释放资源
-                          </button>
-                        )}
                         {canDelete && (
                           <button className="btn sm danger" title="删除该申请记录"
                             onClick={() => openAction(app, 'delete')}>
                             删除
+                          </button>
+                        )}
+                        {tab !== 'pending' && app.status === 'approved'
+                          && (app.userId === auth.user?.id || canManage) && (
+                          <button className="btn sm warn" onClick={() => openAction(app, 'release')}>
+                            释放资源
                           </button>
                         )}
                       </div>

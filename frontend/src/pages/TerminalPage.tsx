@@ -108,6 +108,11 @@ export default function TerminalPage({
   const [, forceRender] = useState(0);
   const serverRef = useRef<number | null>(serverId);
   const persistedServer = useRef<number | null>(serverId);
+  // 终端实例只在标签页首次激活时挂载：隐藏容器里 xterm 的字符度量为 0，
+  // 提前挂载会导致绘制错乱、并以 80×24 兜底尺寸建连。
+  const everVisible = useRef(new Set<number>([bootstrap.current.active]));
+  // 渲染期即登记，保证点击标签页的当帧就挂载终端并显示提示。
+  everVisible.current.add(active);
 
   // Terminals are bound to one machine: each server keeps its own tab set.
   useEffect(() => {
@@ -236,17 +241,27 @@ export default function TerminalPage({
       <div className="term-tabs" role="tablist">
         {tabs.map((tab, index) => {
           const id = tab.id;
+          // 未挂载的标签页（刷新后未点击过）会话仍保留在服务端，
+          // 用中性灰点 + 提示表示「待恢复」，避免误读为连接异常。
+          const mounted = everVisible.current.has(id);
           const status = statuses.current.get(id)?.status;
+          const dot = status === 'open' ? 'ok'
+            : status === 'exited' ? 'crit'
+              : mounted ? 'warn' : '';
+          const hint = !mounted && tab.sessionId
+            ? '会话保留在服务端，点击标签页恢复'
+            : undefined;
           return (
-            <div key={id} className={`term-tab ${id === active ? 'active' : ''}`}>
+            <div key={id} className={`term-tab ${id === active ? 'active' : ''}`} title={hint}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={id === active}
                 className="term-tab-main"
+                title={hint}
                 onClick={() => setActive(id)}
               >
-                <span className={`dot ${status === 'open' ? 'ok' : status === 'exited' ? 'crit' : 'warn'}`} />
+                <span className={`dot ${dot}`} />
                 终端 {index + 1}
               </button>
               {tabs.length > 1 && (
@@ -269,15 +284,17 @@ export default function TerminalPage({
       <div className="term-body">
         {tabs.map((tab) => (
           <div key={tab.id} className="term-stage" style={{ display: tab.id === active ? 'block' : 'none' }}>
-            <TerminalView
-              tabId={tab.id}
-              serverId={serverId}
-              initialSessionId={tab.sessionId}
-              visible={tab.id === active}
-              onApi={(api) => register(tab.id, api)}
-              onStatus={(value) => publish(tab.id, value)}
-              onSessionId={(sessionId) => bindSession(tab.id, sessionId)}
-            />
+            {everVisible.current.has(tab.id) && (
+              <TerminalView
+                tabId={tab.id}
+                serverId={serverId}
+                initialSessionId={tab.sessionId}
+                visible={tab.id === active}
+                onApi={(api) => register(tab.id, api)}
+                onStatus={(value) => publish(tab.id, value)}
+                onSessionId={(sessionId) => bindSession(tab.id, sessionId)}
+              />
+            )}
           </div>
         ))}
         {tabs.length === 0 && (
@@ -303,6 +320,26 @@ function statusLabel(status?: Status) {
   }
 }
 
+/** 复制文本：优先 Clipboard API，非安全上下文（http）回退 execCommand。 */
+function copyText(text: string): void {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(text).catch(() => undefined);
+    return;
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  try {
+    document.execCommand('copy');
+  } catch {
+    /* ignore */
+  }
+  document.body.removeChild(area);
+}
+
 interface TerminalViewProps {
   tabId: number;
   serverId: number | null;
@@ -323,6 +360,8 @@ function TerminalView({
   const sessionRef = useRef<SessionInfo | null>(null);
   const sessionIdRef = useRef<string | null>(initialSessionId);
   const disposedRef = useRef(false);
+  // 当前输入行的输入块栈：Ctrl+Z 按块撤销（发送等量退格）。
+  const inputStackRef = useRef<string[]>([]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -347,6 +386,53 @@ function TerminalView({
     termRef.current = term;
     fitRef.current = fit;
 
+    // Ctrl+C：有选区时复制选中文本，否则仍向 Shell 发送 SIGINT；
+    // Ctrl+V：优先读剪贴板写入输入流，非安全上下文回退浏览器默认粘贴。
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown' || !event.ctrlKey || event.shiftKey || event.altKey
+        || event.metaKey) {
+        return true;
+      }
+      if (event.key === 'c' || event.key === 'C') {
+        if (term.hasSelection()) {
+          copyText(term.getSelection());
+          event.preventDefault();
+          return false;
+        }
+        return true;
+      }
+      if (event.key === 'v' || event.key === 'V') {
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          navigator.clipboard.readText().then((text) => {
+            if (!text) return;
+            const socket = socketRef.current;
+            if (socket && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'input', data: text }));
+            }
+          }).catch(() => undefined);
+          event.preventDefault();
+          return false;
+        }
+        // 非安全上下文（http）没有剪贴板读取权限：放弃 xterm 的按键处理
+        // （否则 Ctrl+V 会被当成 ^V 控制字符发送），且不阻止默认行为，
+        // 让浏览器触发 paste 事件落到 xterm 的隐藏输入框完成粘贴。
+        return false;
+      }
+      if (event.key === 'z' || event.key === 'Z') {
+        // 撤销输入：弹出最近一个输入块并发送等量退格（不再发送 SIGTSTP）。
+        const chunk = inputStackRef.current.pop();
+        if (chunk) {
+          const socket = socketRef.current;
+          if (socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'input', data: '\x7f'.repeat(chunk.length) }));
+          }
+        }
+        event.preventDefault();
+        return false;
+      }
+      return true;
+    });
+
     try {
       fit.fit();
     } catch {
@@ -355,7 +441,9 @@ function TerminalView({
 
     // A re-attached shell replays its own screen, so only greet fresh sessions.
     if (!initialSessionId) {
-      term.writeln('\x1b[38;5;39mServer System Terminal\x1b[0m — 输入命令后回车执行，Ctrl+D 或 exit 退出。');
+      term.writeln('\x1b[38;5;39mServer System Terminal\x1b[0m — 回车执行，Ctrl+C 复制选区 / Ctrl+V 粘贴 / Ctrl+Z 撤销输入，Ctrl+D 或 exit 退出。');
+    } else {
+      term.writeln('\x1b[36m[正在恢复会话，回放历史输出…]\x1b[0m');
     }
 
     // Every connection gets a generation id. Callbacks from a superseded socket
@@ -367,6 +455,21 @@ function TerminalView({
     let exited = false;
     let expired = false;
     let warnedOffline = false;
+    // 回放输出先短暂缓冲再一次性写入，保证「正在恢复会话」提示先停留在屏幕上。
+    let replayBuffer: Uint8Array[] = [];
+    let replayTimer: number | null = null;
+    let replayDone = false;
+    const flushReplay = () => {
+      if (replayTimer !== null) {
+        window.clearTimeout(replayTimer);
+        replayTimer = null;
+      }
+      if (replayBuffer.length) {
+        for (const chunk of replayBuffer) term.write(chunk);
+        replayBuffer = [];
+      }
+      replayDone = true;
+    };
 
     const connect = () => {
       if (disposedRef.current) return;
@@ -405,33 +508,43 @@ function TerminalView({
             onStatus({ status: 'open', session: message.data });
           } else if (message.type === 'expired') {
             // The shell was closed or timed out while the page was away.
+            flushReplay();
             expired = true;
             sessionRef.current = null;
             sessionIdRef.current = null;
             onSessionId(null);
             term.writeln('\r\n\x1b[33m[原会话已结束，正在创建新的 Shell…]\x1b[0m');
           } else if (message.type === 'exit') {
+            flushReplay();
             exited = true;
             sessionIdRef.current = null;
             onSessionId(null);
             term.writeln(`\r\n\x1b[33m[Shell 已退出，code=${message.code ?? 0}。点击「重连」或「新建」开启新会话]\x1b[0m`);
             onStatus({ status: 'exited', session: sessionRef.current ?? undefined });
           } else if (message.type === 'error') {
+            flushReplay();
             exited = true;
             term.writeln(`\r\n\x1b[31m[错误] ${message.message}\x1b[0m`);
             onStatus({ status: 'error', session: sessionRef.current ?? undefined });
           }
           return;
         }
-        term.write(new Uint8Array(event.data as ArrayBuffer));
+        const chunk = new Uint8Array(event.data as ArrayBuffer);
+        if (replayDone) {
+          term.write(chunk);
+        } else {
+          replayBuffer.push(chunk);
+          if (replayTimer !== null) window.clearTimeout(replayTimer);
+          replayTimer = window.setTimeout(flushReplay, 180);
+        }
       };
-
       socket.onerror = () => {
         if (isCurrent()) onStatus({ status: 'error', session: sessionRef.current ?? undefined });
       };
 
       socket.onclose = () => {
         if (!isCurrent()) return;
+        flushReplay();
         if (socketRef.current === socket) socketRef.current = null;
         if (disposedRef.current) return;
 
@@ -463,6 +576,7 @@ function TerminalView({
       const socket = socketRef.current;
       if (socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'input', data }));
+        trackInput(data);
         return;
       }
       // Surface the dropped keystroke instead of losing it silently.
@@ -471,6 +585,30 @@ function TerminalView({
         term.writeln('\r\n\x1b[31m[终端未连接，输入已丢弃]\x1b[0m');
       }
     });
+
+    // 记录输入块供 Ctrl+Z 撤销：回车清空；退格回退一块；
+    // 方向键等控制序列会移动光标，撤销不再安全，直接清空。
+    const trackInput = (data: string) => {
+      const stack = inputStackRef.current;
+      if (data === '\r' || data === '\n') {
+        stack.length = 0;
+        return;
+      }
+      if (data === '\x7f') {
+        if (stack.length) {
+          const last = stack[stack.length - 1];
+          if (last.length > 1) stack[stack.length - 1] = last.slice(0, -1);
+          else stack.pop();
+        }
+        return;
+      }
+      if (/^[ -~\u00a0-\uffff]+$/.test(data)) {
+        stack.push(data);
+        if (stack.length > 200) stack.shift();
+        return;
+      }
+      stack.length = 0;
+    };
 
     const sendResize = () => {
       const socket = socketRef.current;
@@ -502,6 +640,8 @@ function TerminalView({
           return;
         }
         socket.send(JSON.stringify({ type: 'input', data: enter ? `${text}\r` : text }));
+        if (enter) inputStackRef.current.length = 0;
+        else trackInput(text);
         term.focus();
       },
       clear: () => term.clear(),
@@ -518,6 +658,12 @@ function TerminalView({
         exited = false;
         retries = 0;
         warnedOffline = false;
+        replayBuffer = [];
+        replayDone = false;
+        if (replayTimer !== null) {
+          window.clearTimeout(replayTimer);
+          replayTimer = null;
+        }
         term.writeln('\r\n\x1b[36m[重新连接…]\x1b[0m');
         try {
           old?.close();
@@ -548,6 +694,7 @@ function TerminalView({
       disposedRef.current = true;
       generation += 1;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (replayTimer !== null) window.clearTimeout(replayTimer);
       observer.disconnect();
       dataSub.dispose();
       onApi(null);
@@ -580,7 +727,12 @@ function TerminalView({
       if (socket && socket.readyState === WebSocket.OPEN && dims.cols > 0) {
         socket.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
       }
-      termRef.current?.focus();
+      const term = termRef.current;
+      if (term) {
+        // 隐藏期间的绘制可能残留错乱，显示后强制整屏重绘。
+        term.refresh(0, Math.max(0, term.rows - 1));
+        term.focus();
+      }
     }, 40);
     return () => window.clearTimeout(timer);
   }, [visible]);

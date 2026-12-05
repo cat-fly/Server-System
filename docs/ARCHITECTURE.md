@@ -49,7 +49,7 @@ ServerSystem/
     ├── vite.config.ts      开发代理 /api、/ws
     └── src/
         ├── App.tsx         布局、哈希路由、权限导航、服务器选择器、登录门禁
-        ├── lib/            api 客户端、类型、格式化、权限判断
+        ├── lib/            api 客户端、类型、格式化、权限判断、用户偏好（prefs）
         ├── hooks/          useMetrics（WebSocket 指标流 + 断线重连）
         ├── components/     Chart / Gauge / Summary / Select / ConfirmDialog / Toast / Icons / ui
         └── pages/          Dashboard / Gpu / Processes / Terminal / Login / Servers /
@@ -82,3 +82,5 @@ cd ../backend && python run.py
 ```
 
 > Windows 本机开发时 Web 终端退化为管道模式（非 PTY），且「本机接入」不可用（采集依赖 `/proc`）；Linux/Docker 内为完整 PTY。
+
+> 终端前端采用懒挂载：隐藏标签页不创建 xterm 实例（避免隐藏容器度量为 0 导致绘制错乱）；刷新后未激活标签的会话保留在服务端，点击时恢复并回放输出；支持 Ctrl+C 复制选区、Ctrl+V 粘贴、Ctrl+Z 撤销输入。

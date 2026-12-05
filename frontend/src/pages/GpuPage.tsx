@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AreaChart, ChartCard } from '../components/Chart';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { IconRefresh, IconStop } from '../components/Icons';
+import { IconGpu, IconRefresh, IconStop } from '../components/Icons';
 import { Bar, Chip, Empty, KeyValue, Panel, Stat } from '../components/ui';
 import { SummaryCard, SummaryStat } from '../components/Summary';
 import { useToast } from '../components/Toast';
@@ -34,6 +34,7 @@ export default function GpuPage({
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(0);
   const [target, setTarget] = useState<GpuProcess | null>(null);
+  const [detail, setDetail] = useState<GpuProcess | null>(null);
   const [mode, setMode] = useState<'term' | 'kill'>('term');
   const [includeChildren, setIncludeChildren] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -431,7 +432,8 @@ export default function GpuPage({
               </thead>
               <tbody>
                 {processes.map((p) => (
-                  <tr key={`${p.gpuIndex}-${p.pid}`}>
+                  <tr key={`${p.gpuIndex}-${p.pid}`} onClick={() => setDetail(p)}
+                    style={{ cursor: 'pointer' }}>
                     <td className="num muted">{p.pid}</td>
                     <td className="num">{p.gpuIndex ?? '—'}</td>
                     <td className="mono">
@@ -459,7 +461,8 @@ export default function GpuPage({
                           !canStop ? '缺少「停止 GPU 任务」权限'
                             : auth.processControlEnabled ? '停止该任务' : '服务端已禁用进程控制'
                         }
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation();
                           setTarget(p);
                           setMode('term');
                           setDialogError(null);
@@ -508,6 +511,55 @@ export default function GpuPage({
         onCancel={() => !busy && setTarget(null)}
         onConfirm={doKill}
       />
+
+      {detail && (
+        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setDetail(null)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="任务详情">
+            <div className="modal-head">
+              <div className="modal-icon"><IconGpu size={18} /></div>
+              <div>
+                <h2>任务详情 · PID {detail.pid}</h2>
+                <p>{detail.processName}</p>
+              </div>
+            </div>
+            <div className="modal-body">
+              <KeyValue items={[
+                ['PID', detail.pid],
+                ['GPU', detail.gpuIndex === null ? '—' : `GPU ${detail.gpuIndex}`],
+                ['进程名', detail.processName],
+                ['用户', detail.user ?? '—'],
+                ['状态', detail.running ? (detail.status ?? 'running') : '不可见'],
+                ['Python 任务', detail.isPython ? '是' : '否'],
+                ['占用显存', detail.usedMemoryMiB !== null ? `${detail.usedMemoryMiB} MiB` : '—'],
+                ['主机 CPU', detail.cpuPercent !== null ? `${detail.cpuPercent.toFixed(1)}%` : '—'],
+                ['主机内存', detail.memoryRss ? formatBytes(detail.memoryRss) : '—'],
+                ['内存占比', detail.memoryPercent !== null ? `${detail.memoryPercent.toFixed(1)}%` : '—'],
+                ['线程数', detail.threads ?? '—'],
+                ['启动于', formatDateTime(detail.createTime)],
+                ['运行时长', detail.createTime
+                  ? formatDuration(Date.now() / 1000 - detail.createTime) : '—'],
+              ]} />
+              <div className="field" style={{ marginTop: 12 }}>
+                <span>完整命令行</span>
+                <pre className="cmd-detail">{detail.cmdline || detail.processName}</pre>
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button className="btn" onClick={() => setDetail(null)}>关闭</button>
+              {canStop && auth.processControlEnabled && (
+                <button className="btn danger" onClick={() => {
+                  setTarget(detail);
+                  setMode('term');
+                  setDialogError(null);
+                  setDetail(null);
+                }}>
+                  <IconStop /> 停止任务
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

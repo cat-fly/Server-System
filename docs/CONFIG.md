@@ -83,6 +83,12 @@
 
 > 关闭 `feature.allow_view_without_gpu` 后，未处于 GPU 使用时段（申请已通过且当前时间在起止时间内）的普通用户看不到服务器看板、GPU 看板、进程与终端入口，仅保留 GPU 申请 / 我的 GPU / GPU 排期；对应单页接口同样返回 403，无法绕过。
 
+## 用户偏好（prefs）
+
+- 界面偏好按用户隔离存储（`users.prefs` 字段，JSON 对象），通过 `PUT /api/auth/prefs` 合并保存（值为 `null` 表示删除该项），并随 `/api/auth/status`、`/api/auth/login` 等会话接口返回
+- 已接入的偏好：GPU 排期窗口与「仅看我的」、GPU 申请页签 / 时间轴天数 / 每页条数、进程管理排序 / Top 数量 / 自动刷新、GPU 看板任务筛选
+- 偏好只影响当前用户，换设备或重新登录后依然生效
+
 ## 安全策略
 
 - 密码使用 bcrypt 哈希；修改/重置密码会提升 `password_version`，旧令牌立即失效
